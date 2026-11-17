@@ -120,7 +120,8 @@ namespace WpfApp1_cmd.ViewModel
 		public ReactiveCommand<System.ComponentModel.CancelEventArgs> WindowClosingCommand { get; } = new();
 		private bool _isShutdownConfirmed;
 
-		public ReactiveCommand TreeViewCommand { get; } = new ReactiveCommand();
+		public ReactiveCommand<LcuInfo> GetLineInfoCommand { get; } = new();
+		public ReactiveCommand<ModuleInfo> GetModuleUnitInfoCommand { get; } = new();
 		public ReactiveCommand TreeViewChkCommand { get; } = new ReactiveCommand();
 /*
 		public string IconKind
@@ -907,8 +908,8 @@ namespace WpfApp1_cmd.ViewModel
 
 			TestResultCommand.Subscribe(() => ShowTestResult());
 
-			//TreeView 右クリックメニューのテスト
-			TreeViewCommand.Subscribe((x) => { TreeViewMenu(x); });
+			GetLineInfoCommand.Subscribe(lcu => RefreshLineInfo(lcu));
+			GetModuleUnitInfoCommand.Subscribe(module => RefreshModuleUnitInfo(module));
 
 			//TreeView のチェックボックスがクリックされた時に実行されるコマンドを登録
 			TreeViewChkCommand.Subscribe((x) => { TreeViewChkCmd(x); });
@@ -954,30 +955,6 @@ namespace WpfApp1_cmd.ViewModel
 		}
 
 		/// <summary>
-		///  TreeView で右クリックメニューでの実行
-		/// </summary>
-		/// <param name="x"></param>
-		private async void TreeViewMenu(object x)
-		{
-			CheckableItem item = x as CheckableItem;
-
-			Debug.WriteLine($"TreeViewMenu:{item.Name}");
-
-			NeximLcuDirectoryResult directoryResult = await GetLcuTargetsFromNeximAsync();
-			LcuLineInfoDirectoryPresentation directoryPresentation =
-				_lcuLineInfoService.CreateDirectoryPresentation(directoryResult);
-			foreach (LcuLineInfoDiagnostic diagnostic in directoryPresentation.Diagnostics)
-			{
-				AddLog(diagnostic.Message);
-			}
-			if (!directoryPresentation.Succeeded)
-			{
-				return;
-			}
-
-		}
-
-		/// <summary>
 		/// ツリービューのチェックボックスがクリックされたときの処理
 		/// </summary>
 		/// <param name="x">TreeView Item</param>
@@ -1006,10 +983,6 @@ namespace WpfApp1_cmd.ViewModel
 						break;
 					}
 					UpdateChildren(machine.Children, machineDecision.Selection);
-					if(ActiveView is MachineViewModel vm)
-					{
-						vm.IsAllSelected.Value = machineDecision.Selection;
-					}
 					break;
 				case ModuleInfo module:
 					TreeSelectionDecision moduleDecision = _treeSelectionPolicy.Evaluate(
@@ -1021,11 +994,16 @@ namespace WpfApp1_cmd.ViewModel
 						break;
 					}
 					UpdateChildren(module.UnitVersions, moduleDecision.Selection);
-					if(ActiveView is ModuleViewModel mvm)
-					{
-						mvm.UpdateGroupCheck(null);
-					}
 					break;
+			}
+
+			if (ActiveView is MachineViewModel machineView)
+			{
+				machineView.UpdateCheck();
+			}
+			else if (ActiveView is ModuleViewModel moduleView)
+			{
+				moduleView.UpdateGroupCheck(null);
 			}
 		}
 
@@ -1380,7 +1358,10 @@ namespace WpfApp1_cmd.ViewModel
 							if (modulePreparation.VersionInfoCreated)
 							{
 								string viewName = moduleInfo.GetViewName();
-								viewModeTable.Add(viewName, new ModuleViewModel(moduleInfo, UpdateDataInfos));
+								viewModeTable.Add(viewName, new ModuleViewModel(
+									moduleInfo,
+									UpdateDataInfos,
+									unit => StartUnitTransfer(moduleInfo, unit)));
 
 								moduleInfo.IsSelected.Value = Utility.CheckSelectableUnitSelectionState(moduleInfo.UnitVersions);
 
@@ -1664,7 +1645,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// 転送結果ウインドウを表示する
 		/// </summary>
 		/// <param name="resultData"></param>
-		private void LaunchResultWindow(string resultData)
+		private void LaunchResultWindow(IEnumerable<string> resultData)
 		{
 			if (resultWindow is null)
 			{
@@ -1678,34 +1659,95 @@ namespace WpfApp1_cmd.ViewModel
 		/// 転送開始(StartTransferCommand から呼び出される)
 		/// </summary>
 		private bool IsTransfering = false;
+		private UnitVersion? _activeUnitTransfer;
+		private bool _isTransferOperationRunning;
+
 		private async void StartTransfer()
 		{
-			TransferSelectionLcu[] selectionTree = CreateTransferSelectionTree(Token);
+			await StartTransferAsync();
+		}
+
+		private async Task StartTransferAsync(
+			CancellationTokenSource? unitTransferSource = null,
+			ModuleInfo? unitTransferModule = null,
+			UnitVersion? unitTransferUnit = null)
+		{
+			if (_isTransferOperationRunning)
+			{
+				AddLog("[Transfer] Start ignored because another transfer is running.");
+				return;
+			}
+
+			_isTransferOperationRunning = true;
+			SetUnitTransferCommandsEnabled(false);
+			try
+			{
+				await StartTransferCoreAsync(
+					unitTransferSource,
+					unitTransferModule,
+					unitTransferUnit);
+			}
+			finally
+			{
+				SetUnitTransferCommandsEnabled(true);
+				_isTransferOperationRunning = false;
+			}
+		}
+
+		private void SetUnitTransferCommandsEnabled(bool enabled)
+		{
+			foreach (LcuInfo lcu in TreeViewItems)
+			{
+				foreach (MachineInfo machine in lcu.Children)
+				{
+					foreach (ModuleInfo module in machine.Children)
+					{
+						foreach (UnitVersion unit in module.UnitVersions)
+						{
+							unit.IsUnitTransferEnabled = enabled || unit.IsTransferRunning;
+						}
+					}
+				}
+			}
+		}
+
+		private async Task StartTransferCoreAsync(
+			CancellationTokenSource? unitTransferSource,
+			ModuleInfo? unitTransferModule,
+			UnitVersion? unitTransferUnit)
+		{
+			bool isUnitExecution = unitTransferSource != null;
+			if (isUnitExecution)
+			{
+				Progress = null;
+			}
+			CancellationToken token = unitTransferSource?.Token ?? Token;
+			TransferSelectionLcu[] selectionTree = CreateTransferSelectionTree(token);
 			TransferSelectionGroupInput[] selectionGroupInputs =
 				new TransferSelectionGroupInput[Config.units.Count];
 			for (int index = 0; index < selectionGroupInputs.Length; index++)
 			{
-				Token.ThrowIfCancellationRequested();
+				token.ThrowIfCancellationRequested();
 				UnitLink link = Config.units[index];
 				string[] components = new string[link.components.Count];
 				for (int componentIndex = 0; componentIndex < components.Length; componentIndex++)
 				{
-					Token.ThrowIfCancellationRequested();
+					token.ThrowIfCancellationRequested();
 					components[componentIndex] = link.components[componentIndex];
 				}
 				selectionGroupInputs[index] = new TransferSelectionGroupInput(components, link.mode);
 			}
 			TransferSelectionGroup[] selectionGroups = await Task.Run(
-				() => _transferSelectionGroupBuilder.Build(selectionGroupInputs, Token).ToArray(),
-				Token);
+				() => _transferSelectionGroupBuilder.Build(selectionGroupInputs, token).ToArray(),
+				token);
 			string dataFolder = DataFolder;
 			TransferSelectionSummary summary = await Task.Run(
 				() => _transferSelectionSummaryBuilder.Build(
 					selectionTree,
 					selectionGroups,
 					dataFolder,
-					Token),
-				Token);
+					token),
+				token);
 			TransferCount = summary.Paths.Count;
 			TransferedCount = 0;
 			TransferErrorCount = 0;
@@ -1743,7 +1785,9 @@ namespace WpfApp1_cmd.ViewModel
 					Resource.Confirm,
 					Resource.QuestionTransferStart);
 			DialogTitle = confirmation.DialogTitle;
-			DialogText = confirmation.DialogText;
+			DialogText = isUnitExecution
+				? $"{unitTransferUnit?.Name}を{unitTransferModule?.Name}に送信しますか?"
+				: confirmation.DialogText;
 
 			object? r = await DialogHostShowCoordinator.ShowAsync(
 				"MainWindow",
@@ -1754,11 +1798,18 @@ namespace WpfApp1_cmd.ViewModel
 				return;
 			}
 
+			token.ThrowIfCancellationRequested();
+			if (unitTransferUnit != null)
+			{
+				unitTransferUnit.IsTransferRunning = true;
+				unitTransferUnit.IsUnitTransferEnabled = true;
+			}
+
 			bool ret = true;
 			ErrorInfo.ErrCode = ErrorCode.OK;   //エラーコードをクリア
 
-			CancelTokenSrc = new CancellationTokenSource();
-			CancellationToken token = CancelTokenSrc.Token;
+			CancelTokenSrc = unitTransferSource ?? new CancellationTokenSource();
+			token = CancelTokenSrc.Token;
 
 			//転送操作のボタンの有効/無効を設定
 			CanTransferStartFlag.Value = true;
@@ -1769,9 +1820,12 @@ namespace WpfApp1_cmd.ViewModel
 			string? backupFailureMessage = null;
 			if (!string.IsNullOrWhiteSpace(backupPath))
 			{
-				Progress = await Metro.ShowProgressAsync(Resource.BackupUnitSoft, "");
-				Progress.SetCancelable(true); // キャンセルボタンを表示する
-				Progress.SetIndeterminate();// 進捗(?)をそれらしく流す・・・
+				if (!isUnitExecution)
+				{
+					Progress = await Metro.ShowProgressAsync(Resource.BackupUnitSoft, "");
+					Progress.SetCancelable(true); // キャンセルボタンを表示する
+					Progress.SetIndeterminate();// 進捗(?)をそれらしく流す・・・
+				}
 
 				IsTransfering = true;
 				//Task backUpTask = Task.Run(() => { Task<bool> task1 = BackupUnitData(backupPath, token); });
@@ -1779,21 +1833,28 @@ namespace WpfApp1_cmd.ViewModel
 				bool isBackupCancel = await _operationProgressMonitor.WaitAsync(
 					backUpTask,
 					() => IsTransfering,
-					() => Progress.IsCanceled,
+					() => Progress?.IsCanceled == true,
 					async () =>
 					{
 						CanTransferStartFlag.Value = true;
-						await Progress.CloseAsync();
+						if (Progress != null)
+						{
+							await Progress.CloseAsync();
+						}
 					},
 					StopTransferExecute,
 					async () =>
 					{
-						Progress = await Metro.ShowProgressAsync(Resource.BackupUnitSoft, "");
-						Progress.SetCancelable(true);
-						Progress.SetIndeterminate();
+						if (!isUnitExecution)
+						{
+							Progress = await Metro.ShowProgressAsync(Resource.BackupUnitSoft, "");
+							Progress.SetCancelable(true);
+							Progress.SetIndeterminate();
+						}
 						CanTransferStartFlag.Value = true;
 					},
 					() => { });
+				isBackupCancel |= isUnitExecution && token.IsCancellationRequested;
 				if (isBackupCancel)
 				{
 					try
@@ -1809,7 +1870,10 @@ namespace WpfApp1_cmd.ViewModel
 				}
 				else
 				{
-					await Progress.CloseAsync();
+					if (Progress != null)
+					{
+						await Progress.CloseAsync();
+					}
 					try
 					{
 						bool backupSucceeded = await backUpTask;
@@ -1841,6 +1905,7 @@ namespace WpfApp1_cmd.ViewModel
 					backupFailureMessage);
 				if (backupPresentation.ShowDialog)
 				{
+					StopUnitTransferProgress(unitTransferUnit);
 					CanTransferStartFlag.Value = true;
 					CanAppQuitFlag.Value = true;
 					await MsgBox.Show(
@@ -1853,6 +1918,14 @@ namespace WpfApp1_cmd.ViewModel
 							: MsgDlgType.ICON_ERROR)),
 						"MainWindow");
 				}
+			}
+
+			if (token.IsCancellationRequested || backupOutcome == BackupOutcome.Cancelled)
+			{
+				CanTransferStartFlag.Value = true;
+				CanAppQuitFlag.Value = true;
+				AddLog("[Transfer] Cancelled before update transfer started.");
+				return;
 			}
 
 			Func<Task<bool>>? startUpdate = UpdateExecutionGate.CreateUpdateOperation(
@@ -1868,11 +1941,14 @@ namespace WpfApp1_cmd.ViewModel
 			{
 				ErrorInfo.ErrCode = ErrorCode.OK;   //エラーコードをクリア
 
-				Progress = await Metro.ShowProgressAsync(Resource.UnitSoftTransfer, "");
-				Progress.SetCancelable(true); // キャンセルボタンを表示する
-				Progress.SetProgress(0);
-				Progress.Minimum = 0;
-				Progress.Maximum = 1000;
+				if (!isUnitExecution)
+				{
+					Progress = await Metro.ShowProgressAsync(Resource.UnitSoftTransfer, "");
+					Progress.SetCancelable(true); // キャンセルボタンを表示する
+					Progress.SetProgress(0);
+					Progress.Minimum = 0;
+					Progress.Maximum = 1000;
+				}
 
 				await Task.Delay(500);
 
@@ -1883,26 +1959,75 @@ namespace WpfApp1_cmd.ViewModel
 				bool isCancel = await _operationProgressMonitor.WaitAsync(
 					task,
 					() => IsTransfering,
-					() => Progress.IsCanceled,
+					() => Progress?.IsCanceled == true,
 					async () =>
 					{
 						CanTransferStartFlag.Value = true;
-						await Progress.CloseAsync();
+						if (Progress != null)
+						{
+							await Progress.CloseAsync();
+						}
 					},
 					StopTransferExecute,
 					async () =>
 					{
-						Progress = await Metro.ShowProgressAsync(Resource.UnitSoftTransfer, "");
-						Progress.SetCancelable(true);
-						Progress.Minimum = 0;
-						Progress.Maximum = 1000;
+						if (!isUnitExecution)
+						{
+							Progress = await Metro.ShowProgressAsync(Resource.UnitSoftTransfer, "");
+							Progress.SetCancelable(true);
+							Progress.Minimum = 0;
+							Progress.Maximum = 1000;
+						}
 						CanTransferStartFlag.Value = true;
 						AddLog("[Transfer] Restart");
 					},
 					() => AddLog("[Transfer] Cancel"));
+				if (isCancel)
+				{
+					try
+					{
+						await task;
+					}
+					catch (OperationCanceledException) when (token.IsCancellationRequested)
+					{
+						AddLog("[Transfer] Cancellation completed.");
+					}
+					catch (Exception exception)
+					{
+						StopUnitTransferProgress(unitTransferUnit);
+						AddLog($"[Transfer] Error while stopping: {exception.Message}");
+						await MsgBox.Show(
+							Resource.Error,
+							exception.Message,
+							"",
+							"",
+							(int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR),
+							"MainWindow");
+					}
+				}
+				else if (isUnitExecution)
+				{
+					await task;
+				}
+
+				StopUnitTransferProgress(unitTransferUnit);
+				if (isCancel || token.IsCancellationRequested)
+				{
+					if (Progress != null)
+					{
+						await Progress.CloseAsync();
+					}
+					CanTransferStartFlag.Value = true;
+					CanAppQuitFlag.Value = true;
+					AddLog("[Transfer] Cancelled; success result will not be shown.");
+					return;
+				}
 				if (isCancel == false)
 				{
-					await Progress.CloseAsync();
+					if (Progress != null)
+					{
+						await Progress.CloseAsync();
+					}
 					if( ErrorInfo.ErrCode != ErrorCode.OK )
 					{
 						//エラーが発生した
@@ -1930,7 +2055,130 @@ namespace WpfApp1_cmd.ViewModel
 									(int)(MsgDlgType.YES_NO | MsgDlgType.ICON_INFO), "MainWindow");
 			if (_transferCompletionResultPresenter.ShouldOpenResult((string)showResult))
 			{
-				LaunchResultWindow(LogData);
+				LaunchResultWindow(LogLines.Select(line => line.Text));
+			}
+		}
+
+		private static void StopUnitTransferProgress(UnitVersion? unit)
+		{
+			if (unit != null)
+			{
+				unit.IsTransferRunning = false;
+				unit.IsUnitTransferEnabled = false;
+			}
+		}
+
+		private async void StartUnitTransfer(ModuleInfo module, UnitVersion unit)
+		{
+			if (ReferenceEquals(_activeUnitTransfer, unit))
+			{
+				CancelTokenSrc?.Cancel();
+				AddLog($"[Transfer] {module.Name};{unit.Name}=Cancel requested");
+				return;
+			}
+			if (_activeUnitTransfer != null || _isTransferOperationRunning)
+			{
+				AddLog($"[Transfer] {module.Name};{unit.Name}=Another transfer is running");
+				return;
+			}
+			if (!unit.IsUpdatable)
+			{
+				return;
+			}
+
+			List<(CheckableItem Item, bool? IsSelected)> selectionSnapshot = [];
+			List<UnitVersion> allUnits = [];
+			foreach (LcuInfo lcu in TreeViewItems)
+			{
+				selectionSnapshot.Add((lcu, lcu.IsSelected.Value));
+				foreach (MachineInfo machine in lcu.Children)
+				{
+					selectionSnapshot.Add((machine, machine.IsSelected.Value));
+					foreach (ModuleInfo currentModule in machine.Children)
+					{
+						selectionSnapshot.Add((currentModule, currentModule.IsSelected.Value));
+						foreach (UnitVersion currentUnit in currentModule.UnitVersions)
+						{
+							selectionSnapshot.Add((currentUnit, currentUnit.IsSelected.Value));
+							allUnits.Add(currentUnit);
+						}
+					}
+				}
+			}
+
+			_activeUnitTransfer = unit;
+			CancellationTokenSource operationSource = new();
+			CancellationTokenSource? previousSource = CancelTokenSrc;
+			CancelTokenSrc = operationSource;
+			try
+			{
+				foreach (UnitVersion currentUnit in allUnits)
+				{
+					currentUnit.IsUnitTransferEnabled = false;
+					currentUnit.IsSelected.Value = false;
+				}
+				foreach (var selection in selectionSnapshot)
+				{
+					if (selection.Item is not UnitVersion)
+					{
+						selection.Item.IsSelected.Value = false;
+					}
+				}
+
+				unit.IsUnitTransferEnabled = true;
+				unit.IsSelected.Value = true;
+				if (unit.IsSelected.Value != true)
+				{
+					AddLog($"[Transfer] {module.Name};{unit.Name}=Unit cannot be selected for transfer");
+					return;
+				}
+
+				await StartTransferAsync(operationSource, module, unit);
+			}
+			catch (OperationCanceledException) when (operationSource.IsCancellationRequested)
+			{
+				StopUnitTransferProgress(unit);
+				AddLog($"[Transfer] {module.Name};{unit.Name}=Cancelled");
+			}
+			catch (Exception exception)
+			{
+				StopUnitTransferProgress(unit);
+				AddLog($"[Transfer] {module.Name};{unit.Name}=Failed: {exception.Message}");
+				await MsgBox.Show(
+					Resource.Error,
+					exception.Message,
+					$"{module.Name};{unit.Name}",
+					"",
+					(int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR),
+					"MainWindow");
+			}
+			finally
+			{
+				foreach ((CheckableItem item, bool? selected) in selectionSnapshot)
+				{
+					if (item is UnitVersion)
+					{
+						item.IsSelected.Value = selected;
+					}
+				}
+				foreach ((CheckableItem item, bool? selected) in selectionSnapshot)
+				{
+					if (item is not UnitVersion)
+					{
+						item.IsSelected.Value = selected;
+					}
+				}
+				foreach (UnitVersion currentUnit in allUnits)
+				{
+					currentUnit.IsUnitTransferEnabled = true;
+				}
+				unit.IsTransferRunning = false;
+				if (ReferenceEquals(CancelTokenSrc, operationSource))
+				{
+					CancelTokenSrc = previousSource;
+				}
+				operationSource.Dispose();
+				_activeUnitTransfer = null;
 			}
 		}
 
@@ -2492,6 +2740,27 @@ namespace WpfApp1_cmd.ViewModel
 			}
 
 			Progress?.SetMessage($"[Backup] {lcu.Name};{machine.Name};{module.Name}");
+			List<UpdateFileGroupResult> transferGroups =
+				await CreateUpdateFileListAsync(module.UnitVersions, token);
+			string dataFolder = DataFolder;
+			List<string> transferredPaths = [];
+			foreach (UpdateFileGroupResult group in transferGroups)
+			{
+				token.ThrowIfCancellationRequested();
+				foreach (UpdateFileListEntry unit in group.Units)
+				{
+					token.ThrowIfCancellationRequested();
+					if (!string.IsNullOrEmpty(unit.Path))
+					{
+						transferredPaths.Add(Path.GetRelativePath(dataFolder, unit.Path));
+					}
+					if (!string.IsNullOrEmpty(unit.FusePath))
+					{
+						transferredPaths.Add(Path.GetRelativePath(dataFolder, unit.FusePath));
+					}
+				}
+			}
+
 			ModuleBackupExecutionOutcome outcome = await _moduleBackupService.ExecuteModuleAsync(
 				cancellationToken => GetModuleBackupUpdateInfo(lcu, machine, module, cancellationToken),
 				() =>
@@ -2506,7 +2775,13 @@ namespace WpfApp1_cmd.ViewModel
 								path.path,
 								path.fuserPath))
 							.ToArray();
-					IReadOnlyList<string> backupPaths = _moduleBackupService.BuildUpdatePaths(updateInfoPaths, token);
+					IReadOnlyList<UpdateCommonPathEntry> overwrittenPaths =
+						_moduleBackupService.SelectOverwrittenPaths(
+							updateInfoPaths,
+							transferredPaths,
+							token);
+					IReadOnlyList<string> backupPaths =
+						_moduleBackupService.BuildUpdatePaths(overwrittenPaths, token);
 					return new ModuleBackupRequest(
 						lcu.Name,
 						machine.Name,
@@ -2922,7 +3197,8 @@ namespace WpfApp1_cmd.ViewModel
 					version.Path,
 					version.FuserPath,
 					version.CurVersion,
-					version.NewVersion);
+					version.NewVersion,
+					version.Attribute);
 				updateCommonUnits[index] = new UpdateCommonVersionUnit(version.Name, version.CurVersion);
 			}
 			ModuleUpdateTransferPreparation preparation = await Task.Run(
@@ -3198,7 +3474,7 @@ namespace WpfApp1_cmd.ViewModel
 		}
 
 		/// <summary>
-		/// ツリーのマウス左ボタンダウン処理(Expand/Collapseでも呼ばれる)
+		/// ツリーの項目名をクリックしたときにビューを切り替える
 		/// 　※SelectedItemChanged より先に呼び出される。
 		/// </summary>
 		/// <param name="e"></param>
@@ -3324,7 +3600,10 @@ namespace WpfApp1_cmd.ViewModel
 									moduleInfo.ToolTipText = $"{moduleInfo.UnitVersions.Count} units";
 								}
 
-								viewModeTable.Add(viewName, new ModuleViewModel((ModuleInfo)item, UpdateDataInfos));
+								viewModeTable.Add(viewName, new ModuleViewModel(
+									moduleInfo,
+									UpdateDataInfos,
+									unit => StartUnitTransfer(moduleInfo, unit)));
 								moduleInfo.IsSelected.Value = Utility.CheckSelectableUnitSelectionState(moduleInfo.UnitVersions);
 								break;
 						}
@@ -3377,8 +3656,84 @@ namespace WpfApp1_cmd.ViewModel
 			LcuInfo lcu,
 			MachineInfo machine,
 			ModuleInfo module,
-			CancellationToken token) =>
-			LoadModuleUpdateInfoAsync(lcu, machine, module, forceMachineReload: false, token);
+			CancellationToken token,
+			bool forceReload = false) =>
+			LoadModuleUpdateInfoAsync(
+				lcu,
+				machine,
+				module,
+				forceMachineReload: false,
+				token: token,
+				forceReload: forceReload);
+
+		private async void RefreshModuleUnitInfo(ModuleInfo module)
+		{
+			MachineInfo? machine = module.Parent;
+			LcuInfo? lcu = machine?.Parent;
+			if (machine == null || lcu == null)
+			{
+				AddLog($"[ERROR] Cannot acquire unit information for module '{module.Name}': its parent machine or LCU is missing.");
+				return;
+			}
+
+			TaskCompletionSource progressDialogOpened =
+				new(TaskCreationOptions.RunContinuationsAsynchronously);
+			Task<object?> dialogTask = DialogHostShowCoordinator.ShowAsync(
+				"MainWindow",
+				() => DialogHost.Show(
+					new WaitProgress(Resource.ReadingUnitInfo),
+					"MainWindow",
+					new DialogOpenedEventHandler(
+						(_, _) => progressDialogOpened.TrySetResult())));
+			Task firstDialogEvent = await Task.WhenAny(progressDialogOpened.Task, dialogTask);
+			if (firstDialogEvent == dialogTask)
+			{
+				await dialogTask;
+			}
+			else
+			{
+				await progressDialogOpened.Task;
+			}
+
+			bool succeeded = false;
+			try
+			{
+				CancellationToken token = CancellationToken.None;
+				if (await GetModuleUpdateInfo(lcu, machine, module, token, forceReload: true))
+				{
+					succeeded = await CreateVersionInfoAsync(
+						lcu,
+						machine,
+						module,
+						token,
+						replaceExistingUnitVersions: true);
+				}
+
+				if (succeeded)
+				{
+					module.ToolTipText = $"{module.UnitVersions.Count} units";
+					module.IsSelected.Value =
+						Utility.CheckSelectableUnitSelectionState(module.UnitVersions);
+				}
+			}
+			finally
+			{
+				CloseDialog("MainWindow");
+				await dialogTask;
+			}
+
+			if (!succeeded && ArgOptions.GetOption("--mode", "user") == "user")
+			{
+				AddLog($"[ERROR] {lcu.Name}:{machine.Name}:{module.Name}={ErrorInfo.GetErrMessage()}");
+				await MsgBox.Show(
+					Resource.Error,
+					$"{lcu.Name}:{machine.Name}:{module.Name}",
+					Resource.Error_UPDATE_UNDEFINED_ERROR,
+					"",
+					(int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR),
+					"MainWindow");
+			}
+		}
 
 		private async Task<bool> GetModuleBackupUpdateInfo(
 			LcuInfo lcu,
@@ -3412,12 +3767,14 @@ namespace WpfApp1_cmd.ViewModel
 			MachineInfo machine,
 			ModuleInfo module,
 			bool forceMachineReload,
-			CancellationToken token)
+			CancellationToken token,
+			bool forceReload = false)
 		{
 			using IDisposable status = StatusBar.BeginOperation(Resource.ReadingUnitInfo);
 			string tmpDir = Path.GetTempPath() + "MCFiles\\";
 			ModuleUpdateInfoLoadResult result = await _moduleUpdateService.LoadUpdateInfoAsync(
-				forceMachineReload
+				forceReload
+					|| forceMachineReload
 					|| module.UpdateInfo == null
 					|| module.UpdateInfoLoaded == UnitInfoLoadStatus.NotLoaded,
 				tmpDir,
@@ -3466,7 +3823,12 @@ namespace WpfApp1_cmd.ViewModel
 		/// <param name="progCtrl">ProgressDialogController</param>
 		/// <param name="token">CancellationToken</param>
 		/// <returns></returns>
-		public async Task<bool> CreateVersionInfoAsync( LcuInfo lcu, MachineInfo machine, ModuleInfo module, CancellationToken token)
+		public async Task<bool> CreateVersionInfoAsync(
+			LcuInfo lcu,
+			MachineInfo machine,
+			ModuleInfo module,
+			CancellationToken token,
+			bool replaceExistingUnitVersions = false)
 		{
 			using IDisposable status = StatusBar.BeginOperation(Resource.ReadingUnitInfo);
 			token.ThrowIfCancellationRequested();
@@ -3532,7 +3894,7 @@ namespace WpfApp1_cmd.ViewModel
 				token.ThrowIfCancellationRequested();
 				UpdateInfo update = UpdateDataInfos[index];
 				updateInfoSnapshot[index] = new UpdateVersionInputSnapshot(
-					update.Name, update.Version, update.Path, update.FuserPath);
+					update.Name, update.Version, update.Path, update.FuserPath, update.Attribute);
 			}
 			// 4-2. ユニットのグループリンク定義(Config.units)のスナップショットを作成
 			UnitVersionGroupInputSnapshot[] unitLinkSnapshot =
@@ -3592,7 +3954,9 @@ namespace WpfApp1_cmd.ViewModel
 				missingFileMode,
 				lcu.LcuCtrl.Name,
 				machine.Name,
-				module.Name);
+				module.Name,
+				IgnoreUnit: ArgOptions.GetOptionBool(
+					"--ignore_unit", Config.Options.GetDefaultOption("ignore_unit", false)));
 			UnitVersionListResult projection = await Task.Run(
 				() => _unitVersionListService.Create(listRequest, token),
 				token);
@@ -3634,7 +3998,8 @@ namespace WpfApp1_cmd.ViewModel
 					Parent = module,
 					Size = definition.Size,
 					UnitGroup = definition.UnitGroup,
-					IsUpdateFileMissing = definition.IsUpdateFileMissing
+					IsUpdateFileMissing = definition.IsUpdateFileMissing,
+					IsBlockedByNotInstalled = definition.IsBlockedByNotInstalled
 				};
 				if (!version.IsSupported)
 				{
@@ -3664,9 +4029,16 @@ namespace WpfApp1_cmd.ViewModel
 				projection.FuserPathsToClear,
 				token);
 			// 10. 生成したユニットバージョンを module.UnitVersions へ反映
+			if (replaceExistingUnitVersions)
+			{
+				module.ReplaceUnitVersions(preparedVersions);
+			}
 			foreach (UnitVersion version in preparedVersions)
 			{
-				module.UnitVersions.Add(version);
+				if (!replaceExistingUnitVersions)
+				{
+					module.UnitVersions.Add(version);
+				}
 				Debug.WriteLine(_unitVersionListService.CreateCreatedVersionMessage(
 					module.Name,
 					version.Name,
@@ -3677,7 +4049,10 @@ namespace WpfApp1_cmd.ViewModel
 			// 11. 既存ユニットのうち、選択解除すべきものを解除する
 			foreach (int index in projection.ExistingUnitsToDeselect)
 			{
-				module.UnitVersions[index].IsSelected.Value = false;
+				if (!replaceExistingUnitVersions)
+				{
+					module.UnitVersions[index].IsSelected.Value = false;
+				}
 			}
 
 			return true;
@@ -3781,6 +4156,89 @@ namespace WpfApp1_cmd.ViewModel
 
 			AddLog("LoadLineInfo End");
 			return true;
+		}
+
+		private async void RefreshLineInfo(LcuInfo lcu)
+		{
+			using IDisposable status = StatusBar.BeginOperation(Resource.ReadLineInformation);
+			ProgressDialogController? progress = null;
+			ProgressDialogController? previousProgress = Progress;
+			bool treeEnabled = IsTreeEnabled.Value;
+			bool canTransfer = CanTransferStartFlag.Value;
+			bool canQuit = CanAppQuitFlag.Value;
+			string? errorMessage = null;
+			try
+			{
+				IsTreeEnabled.Value = false;
+				CanTransferStartFlag.Value = false;
+				CanAppQuitFlag.Value = false;
+				progress = await Metro.ShowProgressAsync(Resource.ReadLineInformation, lcu.Name ?? "");
+				progress.SetIndeterminate();
+				Progress = progress;
+
+				LcuInfo refreshed = new(
+					lcu.LcuCtrl.Name,
+					lcu.LcuId,
+					_fileTransferClient,
+					_webApiClient,
+					AddCommunicationLog)
+				{
+					Name = lcu.Name,
+					ItemType = MachineType.LCU
+				};
+				refreshed.IsExpanded.Value = lcu.IsExpanded.Value;
+				bool succeeded = await UpdateLcuInfo(refreshed, CancellationToken.None);
+				CompleteLcuLineInfoLoad(refreshed, succeeded, CancellationToken.None);
+				if (!succeeded)
+				{
+					AddLog($"[ERROR] {lcu.Name}: {Resource.GetLineInfoError}");
+					return;
+				}
+
+				int index = TreeViewItems.IndexOf(lcu);
+				if (index < 0)
+				{
+					throw new InvalidOperationException("The line being refreshed is no longer in the tree.");
+				}
+				foreach (string key in _viewCacheKeyRemovalBuilder.BuildForLine(viewModeTable.Keys, lcu))
+				{
+					viewModeTable.Remove(key);
+				}
+				TreeViewItems[index] = refreshed;
+				LcuViewModel lineView = new(refreshed, refreshed.Children);
+				viewModeTable[refreshed.GetViewName()] = lineView;
+				SelectedItem = refreshed;
+				ActiveView = lineView;
+				IsLcuMenuEnabled = true;
+				CanExecuteLcuCommand.Value = true;
+			}
+			catch (Exception exception)
+			{
+				AddLog($"[ERROR] {lcu.Name}: {Resource.GetLineInfoError} {exception}");
+				errorMessage = exception.Message;
+			}
+			finally
+			{
+				try
+				{
+					if (progress != null)
+					{
+						await progress.CloseAsync();
+					}
+				}
+				finally
+				{
+					Progress = previousProgress;
+					IsTreeEnabled.Value = treeEnabled;
+					CanTransferStartFlag.Value = canTransfer;
+					CanAppQuitFlag.Value = canQuit;
+				}
+			}
+			if (errorMessage != null)
+			{
+				await MsgBox.Show(Resource.Error, lcu.Name ?? "", Resource.GetLineInfoError,
+					errorMessage, (int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR), "MainWindow");
+			}
 		}
 
 		private void CompleteLcuLineInfoLoad(

@@ -12,6 +12,7 @@ public sealed class ConfigSupportTests
 		Assert.True(Config.ReadConfig());
 
 		Assert.NotEmpty(Config.units);
+		Assert.False(Config.Options.GetDefaultOption("ignore_unit"));
 		Assert.False(Config.units.Single(unit => unit.GetName() == "Copla").support);
 		Assert.False(Config.units.Single(unit => unit.GetName() == "TrayPLC").support);
 		Assert.True(Config.units.Single(unit => unit.GetName() == "FM-65").support);

@@ -21,7 +21,7 @@ public sealed class UnitVersionListService_SelectCandidatesTests
 	}
 
 	[Fact]
-	public void Select_OnlyReturnsMachineUnitsAndSkipsMatchingVersions()
+	public void Select_IncludesNotInstalledUnitsAndSkipsMatchingVersions()
 	{
 		UpdateVersionCandidate[] updates =
 		[
@@ -41,9 +41,9 @@ public sealed class UnitVersionListService_SelectCandidatesTests
 			machineVersions,
 			ignoreVersion: false);
 
-		Assert.Equal("Different", Assert.Single(result.Candidates).Name);
+		Assert.Equal(["Different", "NotOnMachine"], result.Candidates.Select(unit => unit.Name));
 		Assert.Equal("Same", Assert.Single(result.SkippedSameVersion).Name);
-		Assert.Equal("NotOnMachine", Assert.Single(result.SkippedNotOnMachine).Name);
+		Assert.Empty(result.SkippedNotOnMachine);
 	}
 
 	[Fact]
@@ -81,9 +81,9 @@ public sealed class UnitVersionListService_SelectCandidatesTests
 			currentVersions,
 			ignoreVersion: false);
 
-		Assert.Equal("Different", Assert.Single(result.Candidates).Name);
+		Assert.Equal(["Different", "NotOnMachine"], result.Candidates.Select(unit => unit.Name));
 		Assert.Equal("Same", Assert.Single(result.SkippedSameVersion).Name);
-		Assert.Equal("NotOnMachine", Assert.Single(result.SkippedNotOnMachine).Name);
+		Assert.Empty(result.SkippedNotOnMachine);
 	}
 
 	private sealed class CancellingMachineVersionList(Action onFirstRead) : IReadOnlyList<MachineUnitVersion>

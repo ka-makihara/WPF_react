@@ -258,6 +258,7 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 		}
 
 		List<string> result = [];
+		HashSet<string> existingSections = new(StringComparer.Ordinal);
 		ModuleUpdateVersion? current = null;
 		bool hasPath = false;
 		bool hasFuserPath = false;
@@ -284,7 +285,9 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 			if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
 			{
 				CompleteSection();
-				current = bySection.GetValueOrDefault(trimmed[1..^1]);
+				string section = trimmed[1..^1];
+				existingSections.Add(section);
+				current = bySection.GetValueOrDefault(section);
 				hasPath = false;
 				hasFuserPath = false;
 			}
@@ -306,6 +309,22 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 			}
 		}
 		CompleteSection();
+		foreach ((string name, ModuleUpdateVersion update) in bySection)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (existingSections.Contains(name))
+			{
+				continue;
+			}
+			result.Add($"[{name}]");
+			result.Add($"Attribute={update.Attribute}");
+			result.Add("Version=" + update.NewVersion);
+			result.Add("Path=" + update.Path);
+			if (!string.IsNullOrEmpty(update.FuserPath))
+			{
+				result.Add("FuserPath=" + update.FuserPath);
+			}
+		}
 		cancellationToken.ThrowIfCancellationRequested();
 		return result.ToArray();
 	}

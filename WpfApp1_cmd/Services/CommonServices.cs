@@ -347,6 +347,24 @@ namespace WpfApp1_cmd.Services
 
 public sealed class ViewCacheKeyRemovalBuilder
 {
+	public IReadOnlyList<string> BuildForLine(
+		IEnumerable<string> keys,
+		WpfApp1_cmd.Models.LcuInfo lcu)
+	{
+		ArgumentNullException.ThrowIfNull(keys);
+		ArgumentNullException.ThrowIfNull(lcu);
+		HashSet<string> lineKeys = new(StringComparer.Ordinal) { lcu.GetViewName() };
+		foreach (WpfApp1_cmd.Models.MachineInfo machine in lcu.Children)
+		{
+			lineKeys.Add(machine.GetViewName());
+			foreach (WpfApp1_cmd.Models.ModuleInfo module in machine.Children)
+			{
+				lineKeys.Add(module.GetViewName());
+			}
+		}
+		return keys.Where(lineKeys.Contains).ToArray();
+	}
+
 	public IReadOnlyList<string> Build(
 		IEnumerable<string> keys,
 		string viewName,

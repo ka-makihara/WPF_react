@@ -34,7 +34,8 @@ public class ModuleBackupService_BackupTests
 				[
 					"#UpdateInfo=lcu-1;machine-1;module-1;2026/10/27 16:00:00",
 					"[Unit]",
-					"Path=Fuji/Data/unit.dat"
+					"Path=Fuji/Data/unit.dat",
+					""
 				],
 				await File.ReadAllLinesAsync(Path.Combine(
 					backupPath,
@@ -214,7 +215,14 @@ public class ModuleBackupService_BackupTests
 				Directory.CreateDirectory(Path.GetDirectoryName(localFile)!);
 				await File.WriteAllLinesAsync(
 					localFile,
-					["[Unit]", "Path=Fuji/Data/unit.dat"],
+					[
+						"[Unit]",
+						"Path=Fuji/Data/unit.dat",
+						"FuserPath=Fuji/Data/unrelated.fus",
+						"",
+						"[Other]",
+						"Path=Fuji/Data/unrelated.dat"
+					],
 					Encoding.UTF8,
 					cancellationToken);
 			}

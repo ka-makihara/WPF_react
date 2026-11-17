@@ -78,6 +78,7 @@ namespace WpfApp1_cmd.ViewModel
 		public ReactiveCommand AllSelectCommand { get; }
 
 		public ReactiveCommand<UnitVersion> CheckBoxCommand { get; }            // 個々のアイテムのチェックボックスの変更イベント
+		public ReactiveCommand<UnitVersion> UnitTransferCommand { get; }
 		public ReactiveCommand<RoutedEventArgs> GroupCheckClick { get; }        // グループヘッダーのチェックボックスのクリックイベント
 		public ReactiveCommand<CollectionViewGroup> GroupCheckCommand { get; }	// グループヘッダーのチェックボックス・コマンド	
 
@@ -183,7 +184,10 @@ namespace WpfApp1_cmd.ViewModel
 		/// <param name="name">モジュール名</param>
 		/// <param name="unitVersions">バージョンリスト</param>
 		/// <param name="updates">アップデートデータリスト</param>
-		public ModuleViewModel(ModuleInfo module, /*ReactiveCollection<UnitVersion> unitVersions,*/ ObservableCollection<UpdateInfo> updates)
+		public ModuleViewModel(
+			ModuleInfo module,
+			ObservableCollection<UpdateInfo> updates,
+			Action<UnitVersion>? runUnit = null)
         {
 			ModuleInfo = module;
             UnitVersions = module.UnitVersions;
@@ -201,6 +205,12 @@ namespace WpfApp1_cmd.ViewModel
 			//個々のユニットのチェックボックスの変更イベント
 			CheckBoxCommand = new ReactiveCommand<UnitVersion>();
 			CheckBoxCommand.Subscribe(x => UpdateGroupCheck(x));
+
+			UnitTransferCommand = new ReactiveCommand<UnitVersion>();
+			if (runUnit != null)
+			{
+				UnitTransferCommand.Subscribe(runUnit);
+			}
 
 			AllSelectCommand = new ReactiveCommand();
 			AllSelectCommand.Subscribe(OnAllSelectCommandExecuted);
@@ -358,7 +368,10 @@ namespace WpfApp1_cmd.ViewModel
 			if( ModuleInfo.Parent != null && Config.Options.ContainsMachineType(ModuleInfo.Parent.MachineType) == false)
 			{
 				//未サポート機種の場合は、チェックボックスを操作できないようにする
-				m.IsSelected.Value = false;
+				if (m != null)
+				{
+					m.IsSelected.Value = false;
+				}
 				return;
 			}
 			OnPropertyChanged(nameof(IsAllSelected));

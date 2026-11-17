@@ -315,6 +315,30 @@ namespace WpfApp1_cmd.Models
 		public string[]? MachineUpdateStrings { get; set; }
 		public UnitInfoLoadStatus UpdateInfoLoaded { get; set; } = UnitInfoLoadStatus.NotLoaded;
 
+		public void ReplaceUnitVersions(IReadOnlyList<UnitVersion> versions)
+		{
+			ArgumentNullException.ThrowIfNull(versions);
+			var selections = UnitVersions.ToLookup(unit => unit.Name, unit => unit.IsSelected.Value);
+			foreach (UnitVersion unit in versions)
+			{
+				if (!unit.IsUpdatable)
+				{
+					unit.IsSelected.Value = false;
+				}
+				else if (selections.Contains(unit.Name))
+				{
+					unit.IsSelected.Value = selections[unit.Name].First();
+				}
+			}
+
+			UnitVersions.Clear();
+			foreach (UnitVersion unit in versions)
+			{
+				UnitVersions.Add(unit);
+			}
+			UpdateSelf(null);
+		}
+
 		public void SetUpdateInfo(string path)
 		{
 			if (System.IO.File.Exists(path) == false)

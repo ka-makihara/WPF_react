@@ -33,19 +33,19 @@
 
 
     <Window.Resources>
-        <local:RichTextItemsToDocumentConverter x:Key="RichTextItemsToDocumentConverter" />
         <BooleanToVisibilityConverter x:Key="BoolToVisible"/>
         <converter:ErrCodeToColorConverter x:Key="ErrCodeToColorConverter" />
         <converter:StatusToForgroundConverter x:Key="StatusToForgroundConverter" />
         <converter:ErrorCodeToFontStyleConverter x:Key="ErrorCodeToFontStyleConverter" />
 
-        <!-- TreeView の右クリックメニューのリソース(Tagプロパティに代入しておいた、DataContextから値を取り出してCommandに設定) -->
-        <ContextMenu x:Key="SampleContextMenu">
-            <MenuItem Header="Menu1"
-                      Command="{Binding Path=PlacementTarget.Tag.TreeViewCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
+        <ContextMenu x:Key="LineContextMenu">
+            <MenuItem Header="ライン情報取得"
+                      Command="{Binding Path=PlacementTarget.Tag.GetLineInfoCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
                       CommandParameter="{Binding Path=PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"/>
-            <MenuItem Header="Menu2"
-                      Command="{Binding Path=PlacementTarget.Tag.TreeViewCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
+        </ContextMenu>
+        <ContextMenu x:Key="ModuleContextMenu">
+            <MenuItem Header="ユニット情報の取得"
+                      Command="{Binding Path=PlacementTarget.Tag.GetModuleUnitInfoCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
                       CommandParameter="{Binding Path=PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"/>
         </ContextMenu>
    </Window.Resources>
@@ -189,16 +189,12 @@
                     <i:EventTrigger EventName="SelectedItemChanged">
                         <rp:EventToReactiveCommand Command="{Binding TreeViewSelectedItemChangedCommand}" />
                     </i:EventTrigger>
-                   <i:EventTrigger EventName="PreviewMouseLeftButtonDown">
-                       <rp:EventToReactiveCommand Command="{Binding TreeViewMouseLeftButtonDownCommand}" />
-                   </i:EventTrigger>
                 </i:Interaction.Triggers>
 
                 <TreeView.ItemContainerStyle>
-                    <!-- TreeView の右クリックメニュー表示(TagプロパティにDataContextを代入しておく)-->
                     <Style TargetType="{x:Type TreeViewItem}" BasedOn="{StaticResource MaterialDesignTreeViewItem}">
                         <Setter Property="Tag" Value="{Binding Path=DataContext, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type TreeView}}}" />
-                        <Setter Property="ContextMenu" Value="{Binding Source={StaticResource SampleContextMenu}}"/>
+                        <Setter Property="ContextMenu" Value="{x:Null}"/>
                         <Setter Property="IsExpanded" Value="{Binding IsExpanded.Value, Mode=TwoWay}" />
                         <Setter Property="ToolTip">
                             <Setter.Value>
@@ -216,6 +212,14 @@
                         <!-- MultiSelect で　IsSelected を Bind すると、チェックボックスが正しくチェックできない
                         <Setter Property="IsSelected" Value="{Binding IsSelected.Value, Mode=TwoWay}" />
                         -->
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ItemType}" Value="{x:Static local:MachineType.LCU}">
+                                <Setter Property="ContextMenu" Value="{StaticResource LineContextMenu}"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding ItemType}" Value="{x:Static local:MachineType.Module}">
+                                <Setter Property="ContextMenu" Value="{StaticResource ModuleContextMenu}"/>
+                            </DataTrigger>
+                        </Style.Triggers>
                     </Style>
                 </TreeView.ItemContainerStyle>
              
@@ -226,9 +230,14 @@
                                 Command="{Binding DataContext.TreeViewChkCommand, RelativeSource={RelativeSource FindAncestor,AncestorType={x:Type TreeView}}}"
                                 CommandParameter="{Binding}"
                                 VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding Name}" Margin="5,0,0,0" FontSize="16" IsEnabled="False"
+                            <TextBlock Text="{Binding Name}" Margin="5,0,0,0" FontSize="16"
                                        FontStyle="{Binding Path=ErrCode, Converter={StaticResource ErrorCodeToFontStyleConverter}}"
                                        Foreground="{Binding Path=Status, Converter={StaticResource StatusToForgroundConverter}}">
+                                <i:Interaction.Triggers>
+                                    <i:EventTrigger EventName="PreviewMouseLeftButtonDown">
+                                        <rp:EventToReactiveCommand Command="{Binding DataContext.TreeViewMouseLeftButtonDownCommand, RelativeSource={RelativeSource AncestorType={x:Type TreeView}}}" />
+                                    </i:EventTrigger>
+                                </i:Interaction.Triggers>
                             </TextBlock>
                                 <materialDesign:PackIcon Kind="{Binding IconKind}" Width="20" Height="20" Margin="5,0,0,0" 
                                                      Visibility="{Binding IsIconVisible, Converter={StaticResource BoolToVisible}}"

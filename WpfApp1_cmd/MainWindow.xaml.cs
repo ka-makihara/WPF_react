@@ -25,7 +25,6 @@ namespace WpfApp1_cmd
     public partial class MainWindow : MetroWindow
     {
 		private readonly MainWindowViewModel viewModel;
-        private FlowDocument? lastLogDocument;
 
         public MainWindow()
         {
@@ -75,17 +74,6 @@ namespace WpfApp1_cmd
             var item = (MenuItem)sender;
             ((App)Application.Current).ThemeSettings.Select((ThemePreference)item.Tag);
             item.GetBindingExpression(MenuItem.IsCheckedProperty)?.UpdateTarget();
-        }
-
-        private void logMessage_TextChanged(object sender, TextChangedEventArgs e)
-        {
-            var log = (RichTextBox)sender;
-            // Theme changes also raise TextChanged, without replacing the log document.
-            if (ReferenceEquals(lastLogDocument, log.Document))
-                return;
-
-            lastLogDocument = log.Document;
-            log.ScrollToEnd();
         }
 
     }

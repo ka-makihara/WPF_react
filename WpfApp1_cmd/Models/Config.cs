@@ -115,7 +115,7 @@ namespace WpfApp1_cmd.Models
 	public class Options
 	{
 		public string dataFolder { get; set; }
-		public string ignore_unit { get; set; }
+		public string ignore_unit { get; set; } = "false";
 		public string ignore_version { get; set; }
 		public string ignore_machineType { get; set; }
 		public string inspection { get; set; }

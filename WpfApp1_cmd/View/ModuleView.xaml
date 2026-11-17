@@ -22,6 +22,45 @@
         <BooleanToVisibilityConverter x:Key="BoolVisibilityConverter" />
         <vc:GroupToIsCheckedConverter x:Key="GroupToIsCheckedConverter" />
         <vc:UnitNameConverter x:Key="UnitNameConverter" />
+        <Style x:Key="CenteredDataGridTextColumnStyle" TargetType="TextBlock"
+               BasedOn="{StaticResource MaterialDesignDataGridTextColumnStyle}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="UnitTransferProgressStyle" TargetType="ProgressBar">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid Background="{TemplateBinding Background}" ClipToBounds="True">
+                            <Rectangle x:Name="Indicator" Width="40"
+                                       HorizontalAlignment="Left"
+                                       Fill="{TemplateBinding Foreground}">
+                                <Rectangle.RenderTransform>
+                                    <TranslateTransform />
+                                </Rectangle.RenderTransform>
+                            </Rectangle>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsIndeterminate" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard x:Name="ProgressAnimation">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Indicator"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                             From="-40" To="132" Duration="0:0:1.2"
+                                                             RepeatBehavior="Forever" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <RemoveStoryboard BeginStoryboardName="ProgressAnimation" />
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
     
     <Grid>
@@ -53,6 +92,7 @@
             <DataGrid x:Name="MetroDataGrid" Margin="5" AutoGenerateColumns="False"
                       EnableColumnVirtualization="True" EnableRowVirtualization="True"
                       FontSize="20"
+                      RowHeight="32" MinRowHeight="0"
                       HeadersVisibility="All"
                       ItemsSource="{Binding UnitVersions}"
                       RowHeaderWidth="2"
@@ -65,6 +105,9 @@
                 <DataGrid.RowStyle>
                     <Style TargetType="{x:Type DataGridRow}" BasedOn="{StaticResource MaterialDesignDataGridRow}">
                         <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="MinHeight" Value="0" />
+                        <Setter Property="FontSize" Value="16" />
+                        <Setter Property="VerticalContentAlignment" Value="Center" />
                         <Style.Triggers>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter Property="Background" Value="Transparent" />
@@ -80,6 +123,11 @@
                         </Style.Triggers>
                     </Style>
                 </DataGrid.RowStyle>
+                <DataGrid.CellStyle>
+                    <Style TargetType="{x:Type DataGridCell}" BasedOn="{StaticResource MaterialDesignDataGridCell}">
+                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                    </Style>
+                </DataGrid.CellStyle>
 <!--
                 <DataGrid.Template>
                     <ControlTemplate>
@@ -161,10 +209,12 @@
                             <DataTemplate>
                                 <Grid>
                                 <CheckBox IsChecked="{Binding IsSelected.Value, UpdateSourceTrigger=PropertyChanged}"
+                                    VerticalAlignment="Center"
                                     Command="{Binding DataContext.CheckBoxCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                     CommandParameter="{Binding}">
                                     <CheckBox.Style>
                                         <Style TargetType="CheckBox" BasedOn="{StaticResource MaterialDesignDataGridCheckBoxColumnEditingStyle}">
+                                            <Setter Property="MinHeight" Value="0" />
                                             <Setter Property="IsEnabled" Value="{Binding DataContext.IsUnitCheckBoxEnabled, Source={x:Reference DataContextProxy}}" />
                                             <Setter Property="Visibility" Value="{Binding DataContext.IsUnitCheckBoxEnabled, Source={x:Reference DataContextProxy}, Converter={StaticResource BoolVisibilityConverter}}" />
                                             <Setter Property="ToolTip" Value="{Binding UpdateStatus}" />
@@ -208,7 +258,7 @@
 
                     <materialDesign:DataGridTextColumn 
                         EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource MaterialDesignDataGridTextColumnStyle}"
+                        ElementStyle="{StaticResource CenteredDataGridTextColumnStyle}"
                         Header="Unit" FontSize="14" FontFamily="Arial" Width="200" MinWidth="200" Binding="{Binding Name}" IsReadOnly="True">
                         <!-- マウスオーバーでツールチップを表示する
                         <materialDesign:DataGridTextColumn.CellStyle>
@@ -221,21 +271,73 @@
 
                     <materialDesign:DataGridTextColumn
                         EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource MaterialDesignDataGridTextColumnStyle}"
+                        ElementStyle="{StaticResource CenteredDataGridTextColumnStyle}"
                         Header="PreviousVersion" FontSize="14" FontFamily="Arial" Width="180" MinWidth="180" Binding="{Binding CurVersion}" IsReadOnly="True">
                     </materialDesign:DataGridTextColumn>
 
                     <materialDesign:DataGridTextColumn
                         EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource MaterialDesignDataGridTextColumnStyle}"
+                        ElementStyle="{StaticResource CenteredDataGridTextColumnStyle}"
                         Header="UpdateVersion" FontSize="14" FontFamily="Arial" Width="180" MinWidth="180" Binding="{Binding NewVersion}" IsReadOnly="True">
                     </materialDesign:DataGridTextColumn>
 
-                    <materialDesign:DataGridTextColumn
-                        EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource MaterialDesignDataGridTextColumnStyle}"
-                        Header="Status" FontSize="14" Width="*" MinWidth="160" Binding="{Binding UpdateStatus, Mode=OneWay}" IsReadOnly="True">
-                    </materialDesign:DataGridTextColumn>
+                    <DataGridTemplateColumn Header="Run" Width="132" MinWidth="132">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Visibility="{Binding DataContext.IsUnitCheckBoxEnabled, Source={x:Reference DataContextProxy}, Converter={StaticResource BoolVisibilityConverter}}">
+                                    <ProgressBar IsIndeterminate="True"
+                                                 Style="{StaticResource UnitTransferProgressStyle}"
+                                                 Height="16"
+                                                 VerticalAlignment="Top"
+                                                 Margin="4,0,4,0"
+                                                 Visibility="{Binding IsTransferRunning, Converter={StaticResource BoolVisibilityConverter}}"
+                                                 IsHitTestVisible="False"
+                                                 Background="Transparent"
+                                                 Foreground="DodgerBlue" />
+                                    <Button Width="42" Height="22" MinHeight="0" Padding="0"
+                                            VerticalAlignment="Center"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Command="{Binding DataContext.UnitTransferCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                            CommandParameter="{Binding}">
+                                        <materialDesign:PackIcon Width="16" Height="16">
+                                            <materialDesign:PackIcon.Style>
+                                                <Style TargetType="materialDesign:PackIcon">
+                                                    <Setter Property="Kind" Value="Play" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsTransferRunning}" Value="True">
+                                                            <Setter Property="Kind" Value="Stop" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </materialDesign:PackIcon.Style>
+                                        </materialDesign:PackIcon>
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                                <Setter Property="IsEnabled" Value="False" />
+                                                <Setter Property="ToolTip" Value="Run this unit" />
+                                                <Style.Triggers>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding IsSelected.Value}" Value="True" />
+                                                            <Condition Binding="{Binding IsUnitTransferEnabled}" Value="True" />
+                                                            <Condition Binding="{Binding IsUpdatable}" Value="True" />
+                                                            <Condition Binding="{Binding DataContext.IsUnitCheckBoxEnabled, Source={x:Reference DataContextProxy}}" Value="True" />
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="IsEnabled" Value="True" />
+                                                    </MultiDataTrigger>
+                                                    <DataTrigger Binding="{Binding IsTransferRunning}" Value="True">
+                                                        <Setter Property="IsEnabled" Value="True" />
+                                                        <Setter Property="ToolTip" Value="Cancel this transfer" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
 
                 </DataGrid.Columns>
             </DataGrid>

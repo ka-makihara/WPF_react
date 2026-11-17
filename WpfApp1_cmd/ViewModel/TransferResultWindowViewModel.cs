@@ -52,7 +52,7 @@ namespace WpfApp1_cmd.ViewModel
 		public Action CloseAction { get; set; }
 		public ReactiveCommandSlim OKCommand { get; } = new ReactiveCommandSlim();
 
-		public TransferResultWindowViewModel(string resultData)
+		public TransferResultWindowViewModel(IEnumerable<string> resultData)
 		{
 			IsTransferCheck = ArgOptions.GetOptionBool("--inspection", Config.Options.GetDefaultOption("inspection", false));
 
@@ -81,9 +81,8 @@ namespace WpfApp1_cmd.ViewModel
 			SelectedModuleName = new ReactivePropertySlim<NameData>();
 			SelectedModuleName.Subscribe(_ => ApplyFilter());
 
-			string[] wordList = resultData.Split(["\r\n", "\n", "\r"], StringSplitOptions.None);
-			string[] data = [.. wordList.Where(x => x.Contains("[Transfer]"))];
-			string[] inspect = [.. wordList.Where(x => x.Contains("[INSPECTION]"))];
+			string[] data = [.. resultData.Where(x => x.Contains("[Transfer]"))];
+			string[] inspect = [.. resultData.Where(x => x.Contains("[INSPECTION]"))];
 
 			if (inspect.Length != 0)
 			{

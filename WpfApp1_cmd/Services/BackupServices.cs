@@ -561,7 +561,7 @@ using System.Text;
 //                            「日時_LCU名_装置名_モジュール名」フォルダを作り、backupModule を呼ぶ
 //   3. ExecuteModuleAsync  : 1 モジュール分。装置の UpdateCommon.inf を取得してから BackupAsync を呼ぶ
 //   4. BuildUpdatePaths / CreateBackupFiles
-//                          : UpdateCommon.inf の Path/FuserPath と UpdateCommon.inf 自身から
+//                          : 転送対象と一致する装置側 Path/FuserPath と UpdateCommon.inf から
 //                            ダウンロードするファイルとフォルダを決める (重複除去)
 //   5. BackupAsync         : フォルダを作成してファイルをダウンロードし、
 //                            UpdateCommon.inf の先頭に「#UpdateInfo=LCU名;装置名;モジュール名;日時」を付加する
@@ -663,7 +663,7 @@ public interface IModuleBackupGateway
 
 /// <summary>
 /// 1 モジュール分のバックアップ要求。
-/// UpdatePaths はダウンロードするファイル、BackupPath は保存先フォルダ。
+/// UpdatePaths は上書き対象としてダウンロードするファイル、BackupPath は保存先フォルダ。
 /// </summary>
 public sealed record ModuleBackupRequest(
 	string LcuName,
@@ -908,7 +908,7 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 
 	#region 4. バックアップ対象ファイルの決定
 
-	/// <summary>UpdateCommon.inf の各ユニットの Path と FuserPath (あれば) を並べる。</summary>
+	/// <summary>選択済みの UpdateCommon.inf エントリから Path と FuserPath (あれば) を並べる。</summary>
 	public IReadOnlyList<string> BuildUpdatePaths(
 		IReadOnlyList<UpdateCommonPathEntry> updateInfoPaths,
 		CancellationToken cancellationToken = default)
@@ -929,6 +929,49 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 
 		cancellationToken.ThrowIfCancellationRequested();
 		return paths;
+	}
+
+	/// <summary>
+	/// 装置側の UpdateCommon.inf から、今回転送するパスと一致する Path/FuserPath だけを残す。
+	/// </summary>
+	public IReadOnlyList<UpdateCommonPathEntry> SelectOverwrittenPaths(
+		IReadOnlyList<UpdateCommonPathEntry> updateInfoPaths,
+		IEnumerable<string> transferredPaths,
+		CancellationToken cancellationToken = default)
+	{
+		ArgumentNullException.ThrowIfNull(updateInfoPaths);
+		ArgumentNullException.ThrowIfNull(transferredPaths);
+		cancellationToken.ThrowIfCancellationRequested();
+
+		HashSet<string> normalizedTransferredPaths = new(StringComparer.OrdinalIgnoreCase);
+		foreach (string path in transferredPaths)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			string normalizedPath = NormalizePath(path);
+			if (normalizedPath.Length > 0)
+			{
+				normalizedTransferredPaths.Add(normalizedPath);
+			}
+		}
+
+		List<UpdateCommonPathEntry> selectedPaths = [];
+		foreach (UpdateCommonPathEntry entry in updateInfoPaths)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			bool pathIsTransferred = normalizedTransferredPaths.Contains(NormalizePath(entry.Path));
+			bool fuserPathIsTransferred = normalizedTransferredPaths.Contains(NormalizePath(entry.FuserPath));
+			if (pathIsTransferred || fuserPathIsTransferred)
+			{
+				selectedPaths.Add(entry with
+				{
+					Path = pathIsTransferred ? entry.Path : "",
+					FuserPath = fuserPathIsTransferred ? entry.FuserPath : ""
+				});
+			}
+		}
+
+		cancellationToken.ThrowIfCancellationRequested();
+		return selectedPaths;
 	}
 
 	/// <summary>
@@ -975,7 +1018,8 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 	/// <summary>
 	/// バックアップ本体。保存先にフォルダを作成し、LCU 上にもフォルダを作成してからファイルをダウンロードする。
 	/// 最後に保存した UpdateCommon.inf の先頭へ
-	/// 「#UpdateInfo=LCU名;装置名;モジュール名;yyyy/MM/dd HH:mm:ss」行を追加する。
+	/// 「#UpdateInfo=LCU名;装置名;モジュール名;yyyy/MM/dd HH:mm:ss」行を追加し、
+	/// バックアップ対象外のセクションと Path/FuserPath を取り除く。
 	/// </summary>
 	public async Task<ModuleBackupResult> BackupAsync(
 		ModuleBackupRequest request,
@@ -1057,11 +1101,12 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 			infoFile,
 			Encoding.GetEncoding(request.TextEncoding),
 			cancellationToken);
+		string[] filteredData = FilterUpdateCommonLines(data, request.UpdatePaths, cancellationToken);
 		string timestamp = (getCurrentTime?.Invoke() ?? DateTime.Now).ToString("yyyy/MM/dd HH:mm:ss");
 		string[] updatedData =
 		[
 			$"#UpdateInfo={request.LcuName};{request.MachineName};{request.ModuleName};{timestamp}",
-			.. data
+			.. filteredData
 		];
 		await File.WriteAllLinesAsync(
 			infoFile,
@@ -1071,6 +1116,103 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 		cancellationToken.ThrowIfCancellationRequested();
 
 		return ModuleBackupResult.Succeeded;
+	}
+
+	private static string[] FilterUpdateCommonLines(
+		IReadOnlyList<string> lines,
+		IReadOnlyList<string> backupPaths,
+		CancellationToken cancellationToken)
+	{
+		HashSet<string> normalizedBackupPaths = new(StringComparer.OrdinalIgnoreCase);
+		foreach (string path in backupPaths)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			string normalizedPath = NormalizePath(path);
+			if (normalizedPath.Length > 0)
+			{
+				normalizedBackupPaths.Add(normalizedPath);
+			}
+		}
+
+		List<string> filteredLines = [];
+		List<string> sectionLines = [];
+		void AddSelectedSection()
+		{
+			if (sectionLines.Count == 0)
+			{
+				return;
+			}
+
+			bool containsBackupPath = false;
+			foreach (string line in sectionLines)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				if (TryGetBackupPath(line, normalizedBackupPaths, out bool isBackupPath)
+					&& isBackupPath)
+				{
+					containsBackupPath = true;
+					break;
+				}
+			}
+			if (containsBackupPath)
+			{
+				foreach (string line in sectionLines)
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+					if (TryGetBackupPath(line, normalizedBackupPaths, out bool isBackupPath)
+						&& !isBackupPath)
+					{
+						continue;
+					}
+					filteredLines.Add(line);
+				}
+			}
+
+			sectionLines.Clear();
+		}
+
+		foreach (string line in lines)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			string trimmedLine = line.Trim();
+			if (trimmedLine.StartsWith('[') && trimmedLine.EndsWith(']'))
+			{
+				AddSelectedSection();
+				sectionLines.Add(line);
+			}
+			else if (sectionLines.Count > 0)
+			{
+				sectionLines.Add(line);
+			}
+		}
+
+		AddSelectedSection();
+		cancellationToken.ThrowIfCancellationRequested();
+		return filteredLines.ToArray();
+	}
+
+	private static bool TryGetBackupPath(
+		string line,
+		IReadOnlySet<string> backupPaths,
+		out bool isBackupPath)
+	{
+		isBackupPath = false;
+		int separator = line.IndexOf('=');
+		if (separator < 0)
+		{
+			return false;
+		}
+
+		string key = line[..separator].Trim();
+		if (!key.Equals("Path", StringComparison.OrdinalIgnoreCase)
+			&& !key.Equals("FuserPath", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+
+		string normalizedPath = NormalizePath(line[(separator + 1)..].Trim());
+		isBackupPath = normalizedPath.Length > 0 && backupPaths.Contains(normalizedPath);
+		return true;
 	}
 
 	#endregion

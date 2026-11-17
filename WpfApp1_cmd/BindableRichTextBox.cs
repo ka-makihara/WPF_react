@@ -67,7 +67,7 @@ namespace WpfApp1_cmd
                     {
                         Margin = new Thickness(0)
                     };
-                    paragraph.SetResourceReference(TextElement.ForegroundProperty, GetLogBrushKey(line));
+                    paragraph.SetResourceReference(TextElement.ForegroundProperty, Models.LogLine.GetBrushResourceKey(line));
                     doc.Blocks.Add(paragraph);
                 }
 
@@ -91,29 +91,6 @@ namespace WpfApp1_cmd
             return doc;
         }
 
-        private static string GetLogBrushKey(string line)
-        {
-            if (line.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("=NG", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("Error", StringComparison.OrdinalIgnoreCase))
-            {
-                return "App.Log.ErrorBrush";
-            }
-
-            if (line.Contains("[WARNING]", StringComparison.OrdinalIgnoreCase)
-                || line.Contains(" Warning", StringComparison.OrdinalIgnoreCase))
-            {
-                return "App.Log.WarningBrush";
-            }
-
-            if (line.Contains("=OK:", StringComparison.OrdinalIgnoreCase)
-                || line.Contains(" Success", StringComparison.OrdinalIgnoreCase))
-            {
-                return "App.Log.SuccessBrush";
-            }
-
-            return "App.Log.TextBrush";
-        }
         public object ConvertBack(object value, System.Type targetType, object parameter, System.Globalization.CultureInfo culture)
         {
             throw new System.NotImplementedException();

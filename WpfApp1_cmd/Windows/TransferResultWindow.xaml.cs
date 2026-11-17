@@ -23,6 +23,11 @@ namespace WpfApp1_cmd.Windows
 	public partial class TransferResultWindow : MetroWindow
 	{
 		public TransferResultWindow(string resultData)
+			: this(resultData.Split(["\r\n", "\n", "\r"], StringSplitOptions.None))
+		{
+		}
+
+		public TransferResultWindow(IEnumerable<string> resultData)
 		{
 			InitializeComponent();
 			DataContext = new TransferResultWindowViewModel(resultData);

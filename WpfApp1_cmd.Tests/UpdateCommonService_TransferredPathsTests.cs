@@ -6,6 +6,25 @@ namespace WpfApp1_cmd.Tests;
 public sealed class UpdateCommonService_TransferredPathsTests
 {
 	[Fact]
+	public void SetTransferredFilePaths_AddsDefinitionOnlyForSuccessfullyTransferredNewUnit()
+	{
+		string[] original = ["[Existing]", "Version=1.0", "Path=/existing.bin"];
+
+		string[] result = UpdateCommonService.SetTransferredFilePaths(original,
+			[new("NewUnit", "/new.bin", "/fuser.bin", "Not installed", "2.0", Attribute: 1)]);
+
+		Assert.Equal(
+		[
+			"[Existing]", "Version=1.0", "Path=/existing.bin",
+			"[NewUnit]", "Attribute=1", "Version=2.0", "Path=/new.bin", "FuserPath=/fuser.bin"
+		], result);
+		Assert.Equal(["[Existing]", "Version=1.0", "Path=/existing.bin"], original);
+		Assert.Equal(result, UpdateCommonService.SetTransferredFilePaths(result,
+			[new("NewUnit", "/new.bin", "/fuser.bin", "Not installed", "2.0", Attribute: 1)]));
+		Assert.Equal(original, UpdateCommonService.SetTransferredFilePaths(original, []));
+	}
+
+	[Fact]
 	public void SetTransferredFilePaths_UpdatesOnlySuccessfulUnitAndAddsFuserPath()
 	{
 		string[] original =

@@ -226,7 +226,7 @@ public enum UnitVersionMissingFileMode
 
 /// <summary>アップデートデータ側のユニット名、バージョン、参照ファイル</summary>
 public sealed record UpdateVersionInputSnapshot(
-	string Name, string Version, string? Path = null, string? FuserPath = null);
+	string Name, string Version, string? Path = null, string? FuserPath = null, string? Attribute = null);
 
 /// <summary>unitLink.json のグループ定義(構成ユニット名と、機種別のグループ名)</summary>
 public sealed record UnitVersionGroupInputSnapshot(
@@ -255,6 +255,7 @@ public sealed record UnitGroupSelection(string? GroupName, bool? IsSelected);
 /// <param name="LcuName">ログ出力用 LCU 名</param>
 /// <param name="MachineName">ログ出力用 装置名</param>
 /// <param name="ModuleName">ログ出力用 モジュール名</param>
+/// <param name="IgnoreUnit">装置側に未定義のユニットも転送可能にする(--ignore_unit)</param>
 public sealed record UnitVersionListRequest(
 	IReadOnlyList<UpdateVersionInputSnapshot> UpdateVersions,
 	IReadOnlyList<UnitVersionGroupInputSnapshot> Groups,
@@ -271,7 +272,8 @@ public sealed record UnitVersionListRequest(
 	UnitVersionMissingFileMode MissingFileMode,
 	string LcuName,
 	string MachineName,
-	string ModuleName);
+	string ModuleName,
+	bool IgnoreUnit = false);
 
 /// <summary>
 ///  ユニット一覧作成の結果
@@ -297,7 +299,8 @@ public sealed record UnitVersionPreparedDefinition(
 	string? NewVersion,
 	long Size,
 	string? UnitGroup,
-	bool IsUpdateFileMissing = false);
+	bool IsUpdateFileMissing = false,
+	bool IsBlockedByNotInstalled = false);
 
 public enum UnitVersionDiagnosticDestination
 {
@@ -325,7 +328,7 @@ public sealed record UnitVersionPreparationDiagnostic(
 #region 内部処理の入出力(テストから各段階を検証するため public)
 
 public sealed record UpdateVersionCandidate(
-	string Name, string Version, string? Path = null, string? FuserPath = null);
+	string Name, string Version, string? Path = null, string? FuserPath = null, string? Attribute = null);
 
 public sealed record MachineUnitVersion(string Name, string Version);
 
@@ -389,7 +392,8 @@ public sealed record UnitVersionBuildResult(
 	string? UnitGroup = null,
 	bool IsSelected = false,
 	long Size = 0,
-	bool IsUpdateFileMissing = false);
+	bool IsUpdateFileMissing = false,
+	bool IsBlockedByNotInstalled = false);
 
 public sealed record UnitVersionPreparationRequest(
 	IReadOnlyList<UpdateVersionCandidate> UpdateVersions,
@@ -404,7 +408,8 @@ public sealed record UnitVersionPreparationRequest(
 	bool IsBaseUpdateInfo,
 	bool UnifyGroupSelection,
 	int NotUpdateAttribute,
-	bool AllowMissingUpdateFile = false);
+	bool AllowMissingUpdateFile = false,
+	bool IgnoreUnit = false);
 
 public sealed record UnitVersionPreparationItem(
 	string UnitName,
@@ -469,7 +474,8 @@ public sealed class UnitVersionListService
 				request.IsBaseUpdateInfo,
 				request.UnifyGroupSelection,
 				request.NotUpdateAttribute,
-				request.MissingFileMode != UnitVersionMissingFileMode.Exclude),
+				request.MissingFileMode != UnitVersionMissingFileMode.Exclude,
+				request.IgnoreUnit),
 			cancellationToken);
 
 		UnitVersionPreparationProjection projection = Project(
@@ -524,7 +530,7 @@ public sealed class UnitVersionListService
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			versionCandidates.Add(new UpdateVersionCandidate(
-				update.Name, update.Version, update.Path, update.FuserPath));
+				update.Name, update.Version, update.Path, update.FuserPath, update.Attribute));
 		}
 
 		List<UnitVersionGroupDefinition> groupDefinitions = new(groups.Count);
@@ -604,7 +610,14 @@ public sealed class UnitVersionListService
 		foreach (UpdateVersionCandidate candidate in selection.Candidates)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			UnitVersionDefinition unit = machineUnitsByName[candidate.Name];
+			bool isNotInstalled = !machineUnitsByName.TryGetValue(
+				candidate.Name, out UnitVersionDefinition? unit);
+			unit ??= new UnitVersionDefinition(
+				candidate.Name,
+				candidate.Path,
+				candidate.FuserPath,
+				candidate.Attribute,
+				WpfApp1_cmd.Resources.Resource.UnitNotInstalled);
 			string group = ResolveGroup(
 				candidate.Name,
 				request.MachineType,
@@ -624,9 +637,18 @@ public sealed class UnitVersionListService
 					request.NotUpdateAttribute,
 					candidate.Path ?? unit.Path,
 					candidate.FuserPath ?? unit.FuserPath,
-					request.AllowMissingUpdateFile,
+					request.AllowMissingUpdateFile || (isNotInstalled && !request.IgnoreUnit),
 					RequireFuserFile: !string.IsNullOrEmpty(candidate.FuserPath)),
 				cancellationToken);
+			if (isNotInstalled)
+			{
+				buildResult = buildResult with
+				{
+					CurrentVersion = WpfApp1_cmd.Resources.Resource.UnitNotInstalled,
+					IsSelected = buildResult.IsSelected && request.IgnoreUnit,
+					IsBlockedByNotInstalled = !request.IgnoreUnit
+				};
+			}
 			preparedItems.Add(new UnitVersionPreparationItem(
 				candidate.Name,
 				unit.Path,
@@ -692,7 +714,7 @@ public sealed class UnitVersionListService
 
 	/// <summary>
 	///  2. アップデートデータ側と装置側でバージョンが異なるユニットを候補として抽出する。
-	///  装置側に存在しないユニットは対象外。ignoreVersion=true なら同一バージョンも候補に含める。
+	///  装置側に存在しないユニットも一覧に含める。ignoreVersion=true なら同一バージョンも候補に含める。
 	/// </summary>
 	internal UnitVersionSelectionResult SelectCandidates(
 		IReadOnlyList<UpdateVersionCandidate> updateVersions,
@@ -727,7 +749,6 @@ public sealed class UnitVersionListService
 
 		List<UpdateVersionCandidate> candidates = [];
 		List<UpdateVersionCandidate> skippedSameVersion = [];
-		List<UpdateVersionCandidate> skippedNotOnMachine = [];
 
 		foreach (UpdateVersionCandidate update in updateVersions)
 		{
@@ -739,7 +760,7 @@ public sealed class UnitVersionListService
 
 			if (!currentVersions.TryGetValue(update.Name, out string? currentVersion))
 			{
-				skippedNotOnMachine.Add(update);
+				candidates.Add(update);
 				continue;
 			}
 
@@ -753,10 +774,7 @@ public sealed class UnitVersionListService
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();
-		return new(candidates, skippedSameVersion)
-		{
-			SkippedNotOnMachine = skippedNotOnMachine
-		};
+		return new(candidates, skippedSameVersion);
 	}
 
 	/// <summary>
@@ -1032,11 +1050,12 @@ public sealed class UnitVersionListService
 						"Unknown unit version build outcome.");
 			}
 
-			if (result.ClearFuserPath)
+			if (result.ClearFuserPath
+				&& originalFuserPaths.TryGetValue(item.UnitName, out string? originalFuserPath))
 			{
 				fuserPathsToClear.Add((
 					item.UnitName,
-					originalFuserPaths.GetValueOrDefault(item.UnitName, "")));
+					originalFuserPath));
 			}
 
 			itemsToCreate.Add(new UnitVersionPreparedDefinition(
@@ -1049,7 +1068,8 @@ public sealed class UnitVersionListService
 				result.NewVersion,
 				result.Size,
 				result.UnitGroup,
-				result.IsUpdateFileMissing));
+				result.IsUpdateFileMissing,
+				result.IsBlockedByNotInstalled));
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();

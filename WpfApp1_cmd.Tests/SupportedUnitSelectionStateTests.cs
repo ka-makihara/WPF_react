@@ -6,6 +6,22 @@ namespace WpfApp1_cmd.Tests;
 
 public sealed class SupportedUnitSelectionStateTests
 {
+	[Theory]
+	[InlineData(true)]
+	[InlineData(null)]
+	public void NotInstalledUnit_CannotBeSelectedWhenTransferIsBlocked(bool? selection)
+	{
+		ModuleInfo module = new();
+		UnitVersion unit = new(true) { IsBlockedByNotInstalled = true };
+		module.UnitVersions.Add(unit);
+
+		module.UpdateChildren(selection);
+
+		Assert.False(unit.IsSelected.Value);
+		Assert.False(unit.IsUpdatable);
+		Assert.False(Utility.CheckSelectableUnitSelectionState(module.UnitVersions));
+	}
+
 	[Fact]
 	public void CheckSelectableUnitSelectionState_IgnoresUnsupportedUnits()
 	{

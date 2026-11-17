@@ -14,6 +14,8 @@ namespace WpfApp1_cmd.Models
         private string? _curVersion;
         private string? _newVersion;
 		private bool _isSupported = true;
+        private bool _isTransferRunning;
+        private bool _isUnitTransferEnabled = true;
 
 		//public ReactivePropertySlim<bool?> IsSelected { get; set; } = new ReactivePropertySlim<bool?>(false);
         public ReactivePropertySlim<bool?> IsUpdated { get; set; } = new ReactivePropertySlim<bool?>(false);
@@ -42,7 +44,7 @@ namespace WpfApp1_cmd.Models
         }
 
 		/// <summary>
-		///  チェックボックスのツールチップ、状態列の表示
+		///  チェックボックスのツールチップ
 		/// </summary>
 		public string UpdateStatus
 		{
@@ -69,6 +71,10 @@ namespace WpfApp1_cmd.Models
 				else if (IsBlockedByMissingFile)
 				{
 					return Resource.Update_fileNotFound;  //アップデートファイルなし
+				}
+				else if (IsBlockedByNotInstalled)
+				{
+					return Resource.UnitNotInstalled;
 				}
 				else if (CurVersion == NewVersion)
 				{
@@ -111,6 +117,24 @@ namespace WpfApp1_cmd.Models
 		/// </summary>
 		public bool IsUpdateFileMissing { get; set; }
 
+		private bool _isBlockedByNotInstalled;
+		public bool IsBlockedByNotInstalled
+		{
+			get => _isBlockedByNotInstalled;
+			set
+			{
+				if (SetProperty(ref _isBlockedByNotInstalled, value))
+				{
+					OnPropertyChanged(nameof(IsUpdatable));
+					OnPropertyChanged(nameof(UpdateStatus));
+					if (value)
+					{
+						IsSelected.Value = false;
+					}
+				}
+			}
+		}
+
 		public bool IsUpdateProhibited => Attribute == Define.NOT_UPDATE;
 
 		public bool IsSupported
@@ -135,7 +159,20 @@ namespace WpfApp1_cmd.Models
 		/// </summary>
 		public bool IsBlockedByMissingFile => IsUpdateFileMissing;
 
-		public bool IsUpdatable => IsSupported && !IsUpdateProhibited && !IsBlockedByMissingFile;
+		public bool IsUpdatable => IsSupported && !IsUpdateProhibited
+			&& !IsBlockedByMissingFile && !IsBlockedByNotInstalled;
+
+		public bool IsTransferRunning
+		{
+			get => _isTransferRunning;
+			set => SetProperty(ref _isTransferRunning, value);
+		}
+
+		public bool IsUnitTransferEnabled
+		{
+			get => _isUnitTransferEnabled;
+			set => SetProperty(ref _isUnitTransferEnabled, value);
+		}
 
 		public void Update(bool? value)
 		{
@@ -165,7 +202,7 @@ namespace WpfApp1_cmd.Models
 			}
 			IsSelected.Subscribe(x =>
 			{
-				if ((!IsSupported || IsBlockedByMissingFile) && x != false)
+				if ((!IsSupported || IsBlockedByMissingFile || IsBlockedByNotInstalled) && x != false)
 				{
 					IsSelected.Value = false;
 					return;

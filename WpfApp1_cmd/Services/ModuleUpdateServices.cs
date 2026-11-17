@@ -78,7 +78,8 @@ public sealed record ModuleUpdateVersion(
 	string? Path,
 	string? FuserPath,
 	string? CurrentVersion,
-	string? NewVersion);
+	string? NewVersion,
+	int Attribute = 0);
 
 /// <summary>
 /// 転送後のユニット状態。IsUpdateCommonVersionChanged=true の場合は

@@ -229,6 +229,15 @@ namespace WpfApp1_cmd.Resources {
         }
         
         /// <summary>
+        ///   Not installed に類似しているローカライズされた文字列を検索します。
+        /// </summary>
+        public static string UnitNotInstalled {
+            get {
+                return ResourceManager.GetString("UnitNotInstalled", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Not Applicable に類似しているローカライズされた文字列を検索します。
         /// </summary>
         public static string Current_na {

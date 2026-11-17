@@ -532,7 +532,7 @@
   # 
   "Options": {
     "dataFolder": "",
-    "ignore_unit": "true",
+    "ignore_unit": "false",
     "ignore_version": "false",
     "ignore_machineType": "false",
     "extentions": [ ".rom", ".bin", ".jam" ],
