@@ -3,6 +3,7 @@ using Reactive.Bindings.Extensions;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
 using System.IO;
@@ -13,6 +14,7 @@ using ControlzEx.Theming;
 using System.Windows.Navigation;
 using System.Reactive.Linq;
 using System.Windows;
+using System.Windows.Data;
 using System.Xml.Serialization;
 using WpfApp1_cmd.Command;
 using WpfApp1_cmd.View;
@@ -149,32 +151,141 @@ namespace WpfApp1_cmd.ViewModel
 		}
 		*/
 
-		private string _logData = "";
 		public ICommand ClearLogCommand { get; }
-		public string LogData
+		public LogLineCollection LogLines { get; } = new();
+		public ICollectionView FilteredLogLines { get; }
+
+		private bool _showErrorLogs = true;
+		public bool ShowErrorLogs
 		{
-			get => _logData;
+			get => _showErrorLogs;
 			set
 			{
-				_logData = value;
-				OnPropertyChanged(nameof(LogData));
+				if (SetProperty(ref _showErrorLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
 			}
 		}
+
+		private bool _showWarningLogs = true;
+		public bool ShowWarningLogs
+		{
+			get => _showWarningLogs;
+			set
+			{
+				if (SetProperty(ref _showWarningLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private bool _showFtpLogs = true;
+		public bool ShowFtpLogs
+		{
+			get => _showFtpLogs;
+			set
+			{
+				if (SetProperty(ref _showFtpLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private bool _showLcuLogs = true;
+		public bool ShowLcuLogs
+		{
+			get => _showLcuLogs;
+			set
+			{
+				if (SetProperty(ref _showLcuLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private bool _showTransferLogs = true;
+		public bool ShowTransferLogs
+		{
+			get => _showTransferLogs;
+			set
+			{
+				if (SetProperty(ref _showTransferLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private bool _showInspectionLogs = true;
+		public bool ShowInspectionLogs
+		{
+			get => _showInspectionLogs;
+			set
+			{
+				if (SetProperty(ref _showInspectionLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private bool _showInfoLogs = true;
+		public bool ShowInfoLogs
+		{
+			get => _showInfoLogs;
+			set
+			{
+				if (SetProperty(ref _showInfoLogs, value))
+				{
+					FilteredLogLines.Refresh();
+				}
+			}
+		}
+
+		private LogCategory EnabledLogCategories =>
+			(_showErrorLogs ? LogCategory.Error : LogCategory.None)
+			| (_showWarningLogs ? LogCategory.Warning : LogCategory.None)
+			| (_showFtpLogs ? LogCategory.Ftp : LogCategory.None)
+			| (_showLcuLogs ? LogCategory.Lcu : LogCategory.None)
+			| (_showTransferLogs ? LogCategory.Transfer : LogCategory.None)
+			| (_showInspectionLogs ? LogCategory.Inspection : LogCategory.None)
+			| (_showInfoLogs ? LogCategory.Info : LogCategory.None);
+
+		private bool FilterLogLine(object item) =>
+			item is LogLine line && LogLine.IsVisibleWhen(line, EnabledLogCategories);
+
 		public void AddLog(string str)
 		{
-			LogData += "\n";
-			LogData += str;
-
-			Debug.WriteLine(str);
+			string formatted = string.Join(
+				Environment.NewLine,
+				str.Split(["\r\n", "\n", "\r"], StringSplitOptions.None)
+					.Select(LogLine.NormalizeForOutput));
+			LogLines.Append(formatted);
+			Debug.WriteLine(formatted);
 			if (LogWriter != null)
 			{
-				LogWriter.WriteLine(str);
+				LogWriter.WriteLine(formatted);
 			}
 		}
 
 		private void AddCommunicationLog(string message)
 		{
-			string entry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [COMM] {message}";
+			string tag = "CMD";
+			if (message.StartsWith("FTP ", StringComparison.Ordinal))
+			{
+				tag = "FTP";
+				message = message["FTP ".Length..];
+			}
+			else if (message.StartsWith("HTTP ", StringComparison.Ordinal))
+			{
+				tag = "LCU";
+			}
+
+			string entry = $"[{tag}] {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}";
 			Application.Current?.Dispatcher.BeginInvoke(
 				new Action(() => AddLog(entry)));
 		}
@@ -703,7 +814,9 @@ namespace WpfApp1_cmd.ViewModel
 			WpfLcuCtrlLib.ILcuWebApiClient? webApiClient = null)
 		{
 			_dialogCoordinator = dialogCoordinator;
-			ClearLogCommand = new DelegateCommand(() => LogData = string.Empty);
+			FilteredLogLines = CollectionViewSource.GetDefaultView(LogLines);
+			FilteredLogLines.Filter = FilterLogLine;
+			ClearLogCommand = new DelegateCommand(() => LogLines.Clear());
 			_fileTransferClient = fileTransferClient
 				?? new WpfLcuCtrlLib.FluentFtpFileTransferClient(AddCommunicationLog);
 			_webApiClient = webApiClient;

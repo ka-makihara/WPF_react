@@ -108,6 +108,13 @@ public sealed class ThemeService : INotifyPropertyChanged, IDisposable
         SetBrush("App.Log.ErrorBrush", dark ? "#FF6B6B" : "#B71C1C");
         SetBrush("App.Log.WarningBrush", dark ? "#FFD166" : "#805500");
         SetBrush("App.Log.SuccessBrush", dark ? "#80CBC4" : "#00695C");
+        SetBrush("App.Log.InfoBrush", dark ? "#FF66FF" : "#C000C0");
+        SetBrush("App.Log.FtpBrush", "#FFFFFF");
+        SetBrush("App.Log.FtpBackgroundBrush", "#424242");
+        SetBrush("App.Log.FtpSelectedBackgroundBrush", dark ? "#0D47A1" : "#1565C0");
+        SetBrush("App.Log.LcuBrush", dark ? "#90CAF9" : "#1565C0");
+        SetBrush("App.Log.TransferBrush", dark ? "#80DEEA" : "#00838F");
+        SetBrush("App.Log.InspectionBrush", dark ? "#F48FB1" : "#AD1457");
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
 

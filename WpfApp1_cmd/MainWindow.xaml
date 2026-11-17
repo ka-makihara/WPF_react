@@ -290,30 +290,51 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="Execution Log" FontSize="16" FontWeight="Bold" Margin="5,1,1,1"/>
+                    <Grid Grid.Row="0" Margin="5,1,16,1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Execution Log" FontSize="16" FontWeight="Bold" Margin="0,0,10,2"
+                                   VerticalAlignment="Center"/>
+                        <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"
+                                   VerticalAlignment="Center">
+                            <CheckBox Content="ERROR" IsChecked="{Binding ShowErrorLogs}"
+                                      Foreground="{DynamicResource App.Log.ErrorBrush}" Margin="0,0,8,2"/>
+                            <CheckBox Content="WARNING" IsChecked="{Binding ShowWarningLogs}"
+                                      Foreground="{DynamicResource App.Log.WarningBrush}" Margin="0,0,8,2"/>
+                            <CheckBox Content="INFO" IsChecked="{Binding ShowInfoLogs}"
+                                      Foreground="{DynamicResource App.Log.InfoBrush}" Margin="0,0,8,2"/>
+                            <Border Background="{DynamicResource App.Log.FtpBackgroundBrush}"
+                                    Margin="0,0,8,2" Padding="4,1">
+                                <CheckBox Content="FTP" IsChecked="{Binding ShowFtpLogs}"
+                                          Foreground="{DynamicResource App.Log.FtpBrush}"/>
+                            </Border>
+                            <CheckBox Content="LCU" IsChecked="{Binding ShowLcuLogs}"
+                                      Foreground="{DynamicResource App.Log.LcuBrush}" Margin="0,0,8,2"/>
+                            <CheckBox Content="Transfer" IsChecked="{Binding ShowTransferLogs}"
+                                      Foreground="{DynamicResource App.Log.TransferBrush}" Margin="0,0,8,2"/>
+                            <CheckBox Content="INSPECTION" IsChecked="{Binding ShowInspectionLogs}"
+                                      Foreground="{DynamicResource App.Log.InspectionBrush}" Margin="0,0,8,2"/>
+                        </WrapPanel>
+                    </Grid>
                     <Border Grid.Row="1" BorderThickness="1" BorderBrush="{DynamicResource App.TextBrush}" Opacity="0.3"/>
 
-                    <local:BindableRichTextBox x:Name="logMessage" Grid.Row="2" Margin="5" FontSize="14"
-                                 Style="{StaticResource {x:Type RichTextBox}}"
-                                 FontFamily="Consolas"
-                                 Background="{DynamicResource App.Log.BackgroundBrush}"
-                                 Foreground="{DynamicResource App.Log.TextBrush}"
+                    <local:LogListBox x:Name="logMessage" Grid.Row="2" Margin="5"
                                  BorderBrush="{DynamicResource MaterialDesignShadowBrush}" BorderThickness="1"
-                                 VerticalScrollBarVisibility="Visible"
-                                 HorizontalScrollBarVisibility="Auto"
-                                 IsReadOnly="True"
-                                 Document="{Binding LogData, Mode=OneWay, Converter={StaticResource RichTextItemsToDocumentConverter}}"
-                                 TextChanged="logMessage_TextChanged">
-                        <local:BindableRichTextBox.ContextMenu>
+                                 ItemsSource="{Binding FilteredLogLines}">
+                        <local:LogListBox.ContextMenu>
                             <ContextMenu>
-                                <MenuItem Command="ApplicationCommands.Copy" />
-                                <MenuItem Command="ApplicationCommands.SelectAll" />
+                                <MenuItem Command="ApplicationCommands.Copy"
+                                          CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}" />
+                                <MenuItem Command="ApplicationCommands.SelectAll"
+                                          CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}" />
                                 <Separator />
                                 <MenuItem Header="{x:Static resources:Resource.MENU_ClearLog}"
                                           Command="{Binding PlacementTarget.DataContext.ClearLogCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}" />
                             </ContextMenu>
-                        </local:BindableRichTextBox.ContextMenu>
-                    </local:BindableRichTextBox>
+                        </local:LogListBox.ContextMenu>
+                    </local:LogListBox>
                 </Grid>
                     <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="5,10,1,16" HorizontalAlignment="Right" VerticalAlignment="Bottom" >
                         <Button Height="40" materialDesign:ButtonAssist.CornerRadius="5"

@@ -58,15 +58,33 @@ public class HttpLcuWebApiClientTests
 				Content = new StringContent("{\"result\":\"ok\"}")
 			})));
 		var api = new HttpLcuWebApiClient("lcu.example:9000", httpClient, logEntries.Add);
-		const string payload = """{"cmd":"private-command-value"}""";
+		const string payload = """{"cmd":"GetDiskInformation","password":"private-value"}""";
 
 		await api.SendCommandAsync(payload, CancellationToken.None);
 
 		Assert.Equal(2, logEntries.Count);
-		Assert.Contains("HTTP POST http://lcu.example:9000/LCUWeb/api/lcuCommand started", logEntries[0]);
+		Assert.Contains("HTTP POST http://lcu.example:9000/LCUWeb/api/lcuCommand API=GetDiskInformation started", logEntries[0]);
 		Assert.Contains("payload:", logEntries[0]);
-		Assert.Contains("completed: 200 OK", logEntries[1]);
-		Assert.DoesNotContain("private-command-value", string.Join(Environment.NewLine, logEntries));
+		Assert.Contains("API=GetDiskInformation completed: 200 OK", logEntries[1]);
+		Assert.DoesNotContain("private-value", string.Join(Environment.NewLine, logEntries));
+	}
+
+	[Fact]
+	public async Task GetAsync_LogsApiNameOnRequestAndResponse()
+	{
+		List<string> logEntries = [];
+		using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+			Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+			{
+				Content = new StringContent("<lines />")
+			})));
+		var api = new HttpLcuWebApiClient("lcu.example", httpClient, logEntries.Add);
+
+		await api.GetAsync("lines", CancellationToken.None);
+
+		Assert.Equal(2, logEntries.Count);
+		Assert.Contains("API=lines started", logEntries[0]);
+		Assert.Contains("API=lines completed: 200 OK", logEntries[1]);
 	}
 
 	[Fact]
