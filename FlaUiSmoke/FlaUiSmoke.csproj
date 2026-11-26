@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows8.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.9.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="GuiFaultTransferClient.cs" />
+    <Page Include="..\WpfApp1_cmd\LogListBox.xaml" Link="LogListBox.xaml" />
+    <Compile Include="..\WpfApp1_cmd\LogListBox.xaml.cs" Link="LogListBox.xaml.cs" />
+    <Compile Include="..\WpfApp1_cmd\Models\LogLineCollection.cs" Link="LogLineCollection.cs" />
+  </ItemGroup>
+</Project>

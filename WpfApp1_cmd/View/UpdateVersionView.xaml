@@ -19,14 +19,16 @@
                 <DataTemplate>
                     <StackPanel Orientation="Vertical" UseLayoutRounding="True">
                         <Grid>
-                            <TextBlock Margin="0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                            <TextBlock AutomationProperties.AutomationId="VersionListTitle"
+                                       Margin="0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                        Text="{Binding RelativeSource={RelativeSource AncestorType=mah:MetroHeader}, Path=DataContext.VersionName}" />
                         </Grid>
                         <Separator />
                     </StackPanel>
                 </DataTemplate>
             </mah:MetroHeader.HeaderTemplate>
-            <DataGrid AutoGenerateColumns="False"
+            <DataGrid AutomationProperties.AutomationId="VersionList"
+                  AutoGenerateColumns="False"
                   ItemsSource="{Binding Updates}"
                   FontSize="20"
                   CanUserAddRows="False"

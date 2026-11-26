@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\WpfApp1_cmd\WpfApp1_cmd.csproj" />
+    <Compile Include="..\FlaUiSmoke\GuiFaultTransferClient.cs" Link="GuiFaultTransferClient.cs" />
   </ItemGroup>
 
 </Project>

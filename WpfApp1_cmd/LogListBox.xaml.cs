@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -30,6 +31,7 @@ public partial class LogListBox : ListBox
 		if (element is ListBoxItem container && item is LogLine line)
 		{
 			container.SetResourceReference(ForegroundProperty, LogLine.GetBrushResourceKey(line.Text));
+			AutomationProperties.SetName(container, line.Text);
 		}
 	}
 

@@ -455,11 +455,21 @@ namespace WpfApp1_cmd.ViewModel
 		{
 			string resultPath = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) + "\\UnitTransferResult";
 			DateTime dt = DateTime.Now;
-			string logPath = $"{resultPath}\\Update_{dt.ToString("yyyyMMdd")}.txt";
+			string? customLogPath = ArgOptions.GetOption("--gui-log-file");
+			string logPath = string.IsNullOrWhiteSpace(customLogPath)
+				? $"{resultPath}\\Update_{dt.ToString("yyyyMMdd")}.txt"
+				: Path.GetFullPath(customLogPath);
 			LogWriter = await Task.Run(() =>
 			{
-				Directory.CreateDirectory(resultPath);
-				return new StreamWriter(logPath);
+				if (string.IsNullOrWhiteSpace(customLogPath))
+				{
+					Directory.CreateDirectory(resultPath);
+					return new StreamWriter(logPath);
+				}
+				return new StreamWriter(new FileStream(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+				{
+					AutoFlush = true
+				};
 			});
 
 			LogWriter.WriteLine("Start Application");
@@ -674,43 +684,8 @@ namespace WpfApp1_cmd.ViewModel
 		/// <summary>
 		///  ユニットの連携情報を読み込む(デフォルトはexeのリソースから)
 		/// </summary>
-		private static async Task ReadConfigAsync()
-		{
-			Config.ReadConfig();
-
-			// オプションでユニットリンクファイルが指定されている場合は、読み込んで更新する
-			string path = ArgOptions.GetOption("--config", "");
-			if (path != "")
-			{
-				UnitLinkConfigurationService service = new();
-				IReadOnlyList<UnitLinkConfigurationEntry> overrides =
-					await service.LoadOverridesAsync(path);
-				foreach (UnitLinkConfigurationEntry overrideEntry in overrides)
-				{
-					UnitLink? existing = Config.units.FirstOrDefault(unit =>
-						UnitLinkConfigurationMatcher.HasSameName(
-							unit.name,
-							overrideEntry.Name));
-					if (existing != null)
-					{
-						existing.components = overrideEntry.Components.ToList();
-						continue;
-					}
-
-					Config.units.Add(new UnitLink
-					{
-						name = overrideEntry.Name.ToDictionary(
-							pair => pair.Key,
-							pair => (object)pair.Value,
-							StringComparer.Ordinal),
-						components = overrideEntry.Components.ToList(),
-						mode = overrideEntry.Mode,
-						files = overrideEntry.Files.ToList()
-					});
-				}
-			}
-
-		}
+		private static Task ReadConfigAsync() =>
+			Config.ReadWithUnitLinkAdditionsAsync(ArgOptions.GetOption("--config", ""));
 
 		/// <summary>
 		///  アップデートデータ情報の読み込み
@@ -812,7 +787,8 @@ namespace WpfApp1_cmd.ViewModel
 		public MainWindowViewModel(
 			IDialogCoordinator dialogCoordinator,
 			WpfLcuCtrlLib.IFileTransferClient? fileTransferClient = null,
-			WpfLcuCtrlLib.ILcuWebApiClient? webApiClient = null)
+			WpfLcuCtrlLib.ILcuWebApiClient? webApiClient = null,
+			Func<WpfLcuCtrlLib.IFileTransferClient, WpfLcuCtrlLib.IFileTransferClient>? fileTransferClientDecorator = null)
 		{
 			_dialogCoordinator = dialogCoordinator;
 			FilteredLogLines = CollectionViewSource.GetDefaultView(LogLines);
@@ -820,6 +796,8 @@ namespace WpfApp1_cmd.ViewModel
 			ClearLogCommand = new DelegateCommand(() => LogLines.Clear());
 			_fileTransferClient = fileTransferClient
 				?? new WpfLcuCtrlLib.FluentFtpFileTransferClient(AddCommunicationLog);
+			if (fileTransferClientDecorator != null)
+				_fileTransferClient = fileTransferClientDecorator(_fileTransferClient);
 			_webApiClient = webApiClient;
 			_lcuNetworkCheckService = new(_lcuReachabilityService);
 			_peripheralArchiveExtractor = new(
@@ -1485,38 +1463,8 @@ namespace WpfApp1_cmd.ViewModel
 		}
 
 		private static UpdatePathGroupInput[] CreateUpdatePathGroupInputSnapshots(
-			CancellationToken cancellationToken = default)
-		{
-			UpdatePathGroupInput[] inputs = new UpdatePathGroupInput[Config.units.Count];
-			for (int index = 0; index < inputs.Length; index++)
-			{
-				cancellationToken.ThrowIfCancellationRequested();
-				UnitLink link = Config.units[index];
-				string[] components = new string[link.components.Count];
-				for (int componentIndex = 0; componentIndex < components.Length; componentIndex++)
-				{
-					cancellationToken.ThrowIfCancellationRequested();
-					components[componentIndex] = link.components[componentIndex];
-				}
-				KeyValuePair<string, string>[] names =
-					new KeyValuePair<string, string>[link.name.Count];
-				int nameIndex = 0;
-				foreach (KeyValuePair<string, object> entry in link.name)
-				{
-					cancellationToken.ThrowIfCancellationRequested();
-					names[nameIndex++] = new KeyValuePair<string, string>(
-						entry.Key,
-						entry.Value?.ToString() ?? "");
-				}
-				inputs[index] = new UpdatePathGroupInput(
-					components,
-					names,
-					link.mode);
-			}
-
-			cancellationToken.ThrowIfCancellationRequested();
-			return inputs;
-		}
+			CancellationToken cancellationToken = default) =>
+			Config.CreateUpdatePathGroupInputs(cancellationToken);
 
 		private static ReactiveCollection<UnitPath> CreateUnitPathCollection(
 			IReadOnlyList<UpdatePathGroupProjection> groups,
@@ -1936,6 +1884,15 @@ namespace WpfApp1_cmd.ViewModel
 				return;
 			}
 
+#if GUI_TEST_FAULT_INJECTION
+			if (Environment.GetEnvironmentVariable("PERIPHERAL_GUI_FAULT_NO_UPDATE") == "1")
+			{
+				AddLog("[GUI-TEST] Update blocked by fault test guard.");
+				CanTransferStartFlag.Value = true;
+				CanAppQuitFlag.Value = true;
+				return;
+			}
+#endif
 			//　転送処理を実行
 			if (ret == true)
 			{
@@ -2891,13 +2848,16 @@ namespace WpfApp1_cmd.ViewModel
 			}
 
 			string dataFolder = DataFolder;
+			bool includeUnknown = ArgOptions.GetOptionBool(
+				"--ignore_unit", Config.Options.GetDefaultOption("ignore_unit", false));
 			return await Task.Run(
 					() => UpdateFileListBuilder.Create(
 						groups,
 						versions,
 						updatePaths,
 						dataFolder,
-						cancellationToken),
+						cancellationToken,
+						includeUnknown),
 					cancellationToken);
 		}
 
@@ -3211,16 +3171,8 @@ namespace WpfApp1_cmd.ViewModel
 				token);
 
 			bool inspectionSucceeded = true;
-			WpfLcuCtrlLib.FileTransferRequest[] stagedFiles = preparation.Plans
-				.SelectMany(plan => plan.Units)
-				.SelectMany(unit => new[] { unit.Path, unit.FusePath })
-				.OfType<string>()
-				.Where(path => path.Length > 0)
-				.Select(path => new WpfLcuCtrlLib.FileTransferRequest(
-					path,
-					lcuRoot + "/" + Path.GetRelativePath(DataFolder, path).Replace('\\', '/')))
-				.DistinctBy(file => file.RemotePath)
-				.ToArray();
+			WpfLcuCtrlLib.FileTransferRequest[] stagedFiles =
+				ModuleUpdateService.CreateStagingFiles(preparation, DataFolder, lcuRoot);
 			if (stagedFiles.Length > 0)
 			{
 				try
@@ -3925,7 +3877,7 @@ namespace WpfApp1_cmd.ViewModel
 			foreach (UnitVersion unit in module.UnitVersions)
 			{
 				token.ThrowIfCancellationRequested();
-				existingUnits.Add(new UnitGroupSelection(unit.UnitGroup, unit.IsSelected.Value));
+				existingUnits.Add(new UnitGroupSelection(unit.UnitGroup, unit.IsSelected.Value, unit.IsBlockedByNotInstalled));
 			}
 			string machineType = module.Parent.MachineType;
 			bool isModuleSelected = module.IsSelected.Value != false;
@@ -3956,7 +3908,8 @@ namespace WpfApp1_cmd.ViewModel
 				machine.Name,
 				module.Name,
 				IgnoreUnit: ArgOptions.GetOptionBool(
-					"--ignore_unit", Config.Options.GetDefaultOption("ignore_unit", false)));
+					"--ignore_unit", Config.Options.GetDefaultOption("ignore_unit", false)),
+				ShowUnconfiguredUnitsAsUnknown: true);
 			UnitVersionListResult projection = await Task.Run(
 				() => _unitVersionListService.Create(listRequest, token),
 				token);
@@ -3999,7 +3952,8 @@ namespace WpfApp1_cmd.ViewModel
 					Size = definition.Size,
 					UnitGroup = definition.UnitGroup,
 					IsUpdateFileMissing = definition.IsUpdateFileMissing,
-					IsBlockedByNotInstalled = definition.IsBlockedByNotInstalled
+					IsBlockedByNotInstalled = definition.IsBlockedByNotInstalled,
+					IsBlockedByUnconfiguredGroup = definition.IsBlockedByUnconfiguredGroup
 				};
 				if (!version.IsSupported)
 				{

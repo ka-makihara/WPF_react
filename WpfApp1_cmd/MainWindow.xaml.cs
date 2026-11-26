@@ -29,7 +29,21 @@ namespace WpfApp1_cmd
         public MainWindow()
         {
 			// xaml の　<Window.DataContext>　と同じ意味
+#if GUI_TEST_FAULT_INJECTION
+			string? controlPath = Environment.GetEnvironmentVariable("PERIPHERAL_GUI_FAULT_FILE");
+			if (controlPath != null)
+			{
+				if (!System.IO.Path.IsPathFullyQualified(controlPath))
+					throw new InvalidOperationException("The GUI fault control path must be absolute.");
+				using var ready = new System.IO.FileStream(controlPath + ".ready",
+					System.IO.FileMode.CreateNew, System.IO.FileAccess.Write);
+			}
+			viewModel = new MainWindowViewModel(DialogCoordinator.Instance,
+				fileTransferClientDecorator: controlPath == null ? null :
+					client => new GuiFaultTransferClient(client, controlPath));
+#else
 			viewModel = new MainWindowViewModel(DialogCoordinator.Instance);
+#endif
 			DataContext = viewModel;
 
 			InitializeComponent();

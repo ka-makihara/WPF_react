@@ -42,7 +42,7 @@ public sealed class UnitLinkConfigurationService
 		PropertyNameCaseInsensitive = false
 	};
 
-	public async Task<IReadOnlyList<UnitLinkConfigurationEntry>> LoadOverridesAsync(
+	public async Task<IReadOnlyList<UnitLinkConfigurationEntry>> LoadEntriesAsync(
 		string path,
 		CancellationToken cancellationToken = default)
 	{
@@ -56,11 +56,11 @@ public sealed class UnitLinkConfigurationService
 		string json = await File.ReadAllTextAsync(path, cancellationToken);
 		cancellationToken.ThrowIfCancellationRequested();
 		return await Task.Run(
-			() => ParseOverrides(json, cancellationToken),
+			() => ParseEntries(json, cancellationToken),
 			cancellationToken);
 	}
 
-	private static IReadOnlyList<UnitLinkConfigurationEntry> ParseOverrides(
+	private static IReadOnlyList<UnitLinkConfigurationEntry> ParseEntries(
 		string json,
 		CancellationToken cancellationToken)
 	{
@@ -234,7 +234,7 @@ public sealed record UnitVersionGroupInputSnapshot(
 	IReadOnlyList<KeyValuePair<string, string>> Names);
 
 /// <summary>既存ユニット行のグループ名と選択状態</summary>
-public sealed record UnitGroupSelection(string? GroupName, bool? IsSelected);
+public sealed record UnitGroupSelection(string? GroupName, bool? IsSelected, bool IsBlockedByNotInstalled = false);
 
 /// <summary>
 ///  ユニット一覧作成の入力
@@ -273,7 +273,8 @@ public sealed record UnitVersionListRequest(
 	string LcuName,
 	string MachineName,
 	string ModuleName,
-	bool IgnoreUnit = false);
+	bool IgnoreUnit = false,
+	bool ShowUnconfiguredUnitsAsUnknown = false);
 
 /// <summary>
 ///  ユニット一覧作成の結果
@@ -300,7 +301,8 @@ public sealed record UnitVersionPreparedDefinition(
 	long Size,
 	string? UnitGroup,
 	bool IsUpdateFileMissing = false,
-	bool IsBlockedByNotInstalled = false);
+	bool IsBlockedByNotInstalled = false,
+	bool IsBlockedByUnconfiguredGroup = false);
 
 public enum UnitVersionDiagnosticDestination
 {
@@ -393,7 +395,8 @@ public sealed record UnitVersionBuildResult(
 	bool IsSelected = false,
 	long Size = 0,
 	bool IsUpdateFileMissing = false,
-	bool IsBlockedByNotInstalled = false);
+	bool IsBlockedByNotInstalled = false,
+	bool IsBlockedByUnconfiguredGroup = false);
 
 public sealed record UnitVersionPreparationRequest(
 	IReadOnlyList<UpdateVersionCandidate> UpdateVersions,
@@ -409,7 +412,8 @@ public sealed record UnitVersionPreparationRequest(
 	bool UnifyGroupSelection,
 	int NotUpdateAttribute,
 	bool AllowMissingUpdateFile = false,
-	bool IgnoreUnit = false);
+	bool IgnoreUnit = false,
+	bool ShowUnconfiguredUnitsAsUnknown = false);
 
 public sealed record UnitVersionPreparationItem(
 	string UnitName,
@@ -444,6 +448,7 @@ public sealed record UnitVersionPreparationProjection(
 /// </summary>
 public sealed class UnitVersionListService
 {
+	internal const string UnknownGroupName = "Unknown";
 	/// <summary>
 	///  ユニット一覧を作成する(1〜7 の全段階を実行)。
 	/// </summary>
@@ -475,7 +480,8 @@ public sealed class UnitVersionListService
 				request.UnifyGroupSelection,
 				request.NotUpdateAttribute,
 				request.MissingFileMode != UnitVersionMissingFileMode.Exclude,
-				request.IgnoreUnit),
+				request.IgnoreUnit,
+				request.ShowUnconfiguredUnitsAsUnknown),
 			cancellationToken);
 
 		UnitVersionPreparationProjection projection = Project(
@@ -618,11 +624,11 @@ public sealed class UnitVersionListService
 				candidate.FuserPath,
 				candidate.Attribute,
 				WpfApp1_cmd.Resources.Resource.UnitNotInstalled);
-			string group = ResolveGroup(
-				candidate.Name,
-				request.MachineType,
-				groupsByComponent,
-				cancellationToken);
+			bool useUnknownGroup = (request.IgnoreUnit || request.ShowUnconfiguredUnitsAsUnknown)
+				&& !groupsByComponent.ContainsKey(candidate.Name);
+			string group = useUnknownGroup
+				? UnknownGroupName
+				: ResolveGroup(candidate.Name, request.MachineType, groupsByComponent, cancellationToken);
 			UnitVersionBuildResult buildResult = BuildModel(
 				new UnitVersionBuildRequest(
 					request.DataFolder + (candidate.Path ?? unit.Path),
@@ -649,6 +655,10 @@ public sealed class UnitVersionListService
 					IsBlockedByNotInstalled = !request.IgnoreUnit
 				};
 			}
+			if (useUnknownGroup && !request.IgnoreUnit)
+			{
+				buildResult = buildResult with { IsSelected = false, IsBlockedByUnconfiguredGroup = true };
+			}
 			preparedItems.Add(new UnitVersionPreparationItem(
 				candidate.Name,
 				unit.Path,
@@ -662,18 +672,27 @@ public sealed class UnitVersionListService
 		List<int> newItemsToDeselect = [];
 		if (request.UnifyGroupSelection)
 		{
+			bool groupUnconfiguredUnits = request.IgnoreUnit || request.ShowUnconfiguredUnitsAsUnknown;
 			// 既存行と新規作成行を 1 つの並びとして扱い、グループ単位で未選択を伝播させる
 			List<(UnitGroupSelection Selection, int? ExistingIndex, int? ItemIndex)> groupMembers = [];
 			for (int index = 0; index < request.ExistingUnits.Count; index++)
 			{
 				cancellationToken.ThrowIfCancellationRequested();
-				groupMembers.Add((request.ExistingUnits[index], index, null));
+				UnitGroupSelection existing = request.ExistingUnits[index];
+				if ((request.IgnoreUnit || !existing.IsBlockedByNotInstalled)
+					&& (!groupUnconfiguredUnits || existing.GroupName != UnknownGroupName))
+				{
+					groupMembers.Add((existing, index, null));
+				}
 			}
 			for (int index = 0; index < items.Length; index++)
 			{
 				cancellationToken.ThrowIfCancellationRequested();
 				UnitVersionBuildResult buildResult = items[index].BuildResult;
-				if (buildResult.Outcome == UnitVersionBuildOutcome.Created)
+				// Uninstalled units are excluded individually; Unknown collects unrelated units.
+				if (buildResult.Outcome == UnitVersionBuildOutcome.Created
+					&& !buildResult.IsBlockedByNotInstalled
+					&& (!groupUnconfiguredUnits || buildResult.UnitGroup != UnknownGroupName))
 				{
 					groupMembers.Add((
 						new UnitGroupSelection(buildResult.UnitGroup, buildResult.IsSelected),
@@ -1069,7 +1088,8 @@ public sealed class UnitVersionListService
 				result.Size,
 				result.UnitGroup,
 				result.IsUpdateFileMissing,
-				result.IsBlockedByNotInstalled));
+				result.IsBlockedByNotInstalled,
+				result.IsBlockedByUnconfiguredGroup));
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();

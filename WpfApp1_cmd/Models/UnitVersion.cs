@@ -76,6 +76,10 @@ namespace WpfApp1_cmd.Models
 				{
 					return Resource.UnitNotInstalled;
 				}
+				else if (IsBlockedByUnconfiguredGroup)
+				{
+					return Resource.Update_na;
+				}
 				else if (CurVersion == NewVersion)
 				{
 					return Resource.Update_sameVersion;  //同一バージョン
@@ -159,8 +163,10 @@ namespace WpfApp1_cmd.Models
 		/// </summary>
 		public bool IsBlockedByMissingFile => IsUpdateFileMissing;
 
+		public bool IsBlockedByUnconfiguredGroup { get; init; }
+
 		public bool IsUpdatable => IsSupported && !IsUpdateProhibited
-			&& !IsBlockedByMissingFile && !IsBlockedByNotInstalled;
+			&& !IsBlockedByMissingFile && !IsBlockedByNotInstalled && !IsBlockedByUnconfiguredGroup;
 
 		public bool IsTransferRunning
 		{
@@ -202,7 +208,8 @@ namespace WpfApp1_cmd.Models
 			}
 			IsSelected.Subscribe(x =>
 			{
-				if ((!IsSupported || IsBlockedByMissingFile || IsBlockedByNotInstalled) && x != false)
+				if ((!IsSupported || IsBlockedByMissingFile || IsBlockedByNotInstalled || IsBlockedByUnconfiguredGroup)
+					&& x != false)
 				{
 					IsSelected.Value = false;
 					return;

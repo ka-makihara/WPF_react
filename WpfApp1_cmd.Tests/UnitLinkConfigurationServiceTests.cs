@@ -6,7 +6,7 @@ namespace WpfApp1_cmd.Tests;
 public sealed class UnitLinkConfigurationServiceTests
 {
 	[Fact]
-	public async Task LoadOverridesAsync_ParsesUnitLinkEntries()
+	public async Task LoadEntriesAsync_ParsesUnitLinkEntries()
 	{
 		string root = CreateTemporaryDirectory();
 		try
@@ -28,7 +28,7 @@ public sealed class UnitLinkConfigurationServiceTests
 				""");
 
 			UnitLinkConfigurationEntry entry = Assert.Single(
-				await new UnitLinkConfigurationService().LoadOverridesAsync(path));
+				await new UnitLinkConfigurationService().LoadEntriesAsync(path));
 
 			Assert.Equal("FM-65", entry.Name["NXTR"]);
 			Assert.Equal("Conveyor", entry.Name["AIMEXR"]);
@@ -44,13 +44,13 @@ public sealed class UnitLinkConfigurationServiceTests
 	}
 
 	[Fact]
-	public async Task LoadOverridesAsync_ReturnsEmptyWhenFileDoesNotExist()
+	public async Task LoadEntriesAsync_ReturnsEmptyWhenFileDoesNotExist()
 	{
 		string root = CreateTemporaryDirectory();
 		try
 		{
 			IReadOnlyList<UnitLinkConfigurationEntry> result =
-				await new UnitLinkConfigurationService().LoadOverridesAsync(
+				await new UnitLinkConfigurationService().LoadEntriesAsync(
 					Path.Combine(root, "missing.json"));
 
 			Assert.Empty(result);
@@ -62,7 +62,7 @@ public sealed class UnitLinkConfigurationServiceTests
 	}
 
 	[Fact]
-	public async Task LoadOverridesAsync_ThrowsWhenCancelledBeforeReading()
+	public async Task LoadEntriesAsync_ThrowsWhenCancelledBeforeReading()
 	{
 		string root = CreateTemporaryDirectory();
 		using CancellationTokenSource cancellation = new();
@@ -70,7 +70,7 @@ public sealed class UnitLinkConfigurationServiceTests
 		try
 		{
 			await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-				new UnitLinkConfigurationService().LoadOverridesAsync(
+				new UnitLinkConfigurationService().LoadEntriesAsync(
 					Path.Combine(root, "unitLink.json"),
 					cancellation.Token));
 		}

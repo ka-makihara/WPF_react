@@ -39,7 +39,7 @@ public sealed class NeximLcuDirectoryServiceTests
 			21,
 			[new NeximComputerRecord(21, "lcu-host")]);
 		var repository = new FakeRepository(
-			new NeximLcuRepositoryResult([line], "database unavailable"));
+			new NeximLcuRepositoryResult([line], "database unavailable") { OracleErrorNumber = 12541 });
 
 		NeximLcuDirectoryResult result = await new NeximLcuDirectoryService(repository).LoadActiveLcusAsync(
 			new NeximDatabaseSettings("db", "host", "user", "password"),
@@ -48,6 +48,7 @@ public sealed class NeximLcuDirectoryServiceTests
 
 		Assert.Equal([new NeximLcuTarget("LineA", "lcu-host", 21)], result.Targets);
 		Assert.Equal("database unavailable", result.ErrorMessage);
+		Assert.Equal(12541, result.OracleErrorNumber);
 	}
 
 	[Fact]

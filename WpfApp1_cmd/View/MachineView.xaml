@@ -33,7 +33,7 @@
                 </DataTemplate>
             </mah:MetroHeader.HeaderTemplate>
 
-            <DataGrid AutoGenerateColumns="False"
+            <DataGrid AutomationProperties.AutomationId="MachineModuleGrid" AutoGenerateColumns="False"
                   ItemsSource="{Binding Modules}"
                   FontSize="20"
                   CanUserAddRows="False"
@@ -49,11 +49,14 @@
                             </Style>
                         </DataGridTemplateColumn.HeaderStyle>
                         <DataGridTemplateColumn.Header>
-                            <CheckBox Content="ALL" IsChecked="{Binding DataContext.IsAllSelected.Value, Source={x:Reference DataContextProxy}, Mode=TwoWay}" FontSize="15" VerticalAlignment="Center"/>
+                            <CheckBox AutomationProperties.AutomationId="MachineModuleSelectAll"
+                                      Content="ALL" IsChecked="{Binding DataContext.IsAllSelected.Value, Source={x:Reference DataContextProxy}, Mode=TwoWay}" FontSize="15" VerticalAlignment="Center"/>
                         </DataGridTemplateColumn.Header>
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <CheckBox IsChecked="{Binding IsSelected.Value, UpdateSourceTrigger=PropertyChanged}"
+                                <CheckBox AutomationProperties.AutomationId="MachineModuleSelect"
+                                      AutomationProperties.Name="{Binding Name}"
+                                      IsChecked="{Binding IsSelected.Value, UpdateSourceTrigger=PropertyChanged}"
                                       Command="{Binding DataContext.CheckBoxCommand, Source={x:Reference DataContextProxy}}"
                                       CommandParameter="{Binding}" />
                             </DataTemplate>

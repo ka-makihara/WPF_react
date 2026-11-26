@@ -1810,7 +1810,8 @@ public static class UpdateFileListBuilder
 		IReadOnlyList<UpdateFileVersion> versions,
 		IReadOnlyList<UpdateFilePath> updatePaths,
 		string dataFolder,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		bool includeUnknown = false)
 	{
 		ArgumentNullException.ThrowIfNull(groups);
 		ArgumentNullException.ThrowIfNull(versions);
@@ -1884,6 +1885,7 @@ public static class UpdateFileListBuilder
 			}
 		}
 
+		UpdateFileGroupResult? unknownGroup = null;
 		foreach (UpdateFileVersion item in versions)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
@@ -1892,6 +1894,19 @@ public static class UpdateFileListBuilder
 				: groupsByComponent.GetValueOrDefault(item.Name);
 			if (group == null)
 			{
+				if (includeUnknown && item.IsSelected == true && !string.IsNullOrEmpty(item.Name)
+					&& !string.IsNullOrEmpty(item.Path))
+				{
+					if (unknownGroup == null)
+					{
+						unknownGroup = new UpdateFileGroupResult(UnitVersionListService.UnknownGroupName, []);
+						unitFiles.Add(unknownGroup);
+						addedFiles.Add(unknownGroup, []);
+					}
+
+					AddUnitFile(unknownGroup, addedFiles[unknownGroup], dataFolder,
+						new UpdateFileEntry(item.Name, item.Path, item.FuserPath));
+				}
 				continue;
 			}
 
@@ -1947,6 +1962,12 @@ public static class UpdateFileListBuilder
 				UpdateFileVersion? version = unit.Path == null
 					? firstVersionWithNullPath
 					: versionsByPath.GetValueOrDefault(unit.Path);
+				if (includeUnknown && version is { IsSelected: true, Name: { Length: > 0 } name }
+					&& name == unit.Name && !groupsByComponent.ContainsKey(name))
+				{
+					// The named file is already planned separately under Unknown.
+					continue;
+				}
 				if (version != null)
 				{
 					if (version.IsSelected == false)

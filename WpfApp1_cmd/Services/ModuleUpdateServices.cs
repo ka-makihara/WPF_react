@@ -3,6 +3,7 @@ namespace WpfApp1_cmd.Services
 using System.IO;
 using System.Text;
 using IniFileParser = WpfLcuCtrlLib.IniFileParser;
+using FileTransferRequest = WpfLcuCtrlLib.FileTransferRequest;
 
 // =============================================================================
 // ModuleUpdateService
@@ -137,6 +138,18 @@ public sealed record ModuleTransferProgressPresentation(
 /// <param name="progressCalculator">進捗率の計算 (省略時は既定の計算方法)。</param>
 public sealed class ModuleUpdateService(TransferProgressCalculator? progressCalculator = null)
 {
+	public static FileTransferRequest[] CreateStagingFiles(
+		ModuleUpdateTransferPreparation preparation, string dataFolder, string lcuRoot) =>
+		preparation.Plans
+			.SelectMany(plan => plan.Units)
+			.SelectMany(unit => new[] { unit.Path, unit.FusePath })
+			.OfType<string>()
+			.Where(path => path.Length > 0)
+			.Select(path => new FileTransferRequest(
+				path, lcuRoot + "/" + Path.GetRelativePath(dataFolder, path).Replace('\\', '/')))
+			.DistinctBy(file => file.RemotePath)
+			.ToArray();
+
 	/// <summary>1 回の送信で扱う最大ファイル数。</summary>
 	public const int MaximumFilesPerBatch = 10;
 
@@ -324,7 +337,13 @@ public sealed class ModuleUpdateService(TransferProgressCalculator? progressCalc
 		List<string> machineFiles,
 		List<string> lcuFiles)
 	{
-		string relativePath = path[dataFolder.Length..];
+		string relative = Path.GetRelativePath(dataFolder, path);
+		if (Path.IsPathRooted(relative) || relative is "." or ".." ||
+			relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+		{
+			throw new ArgumentException("Transfer files must be inside the update data folder.", nameof(path));
+		}
+		string relativePath = Path.DirectorySeparatorChar + relative;
 		machineFiles.Add(relativePath);
 		lcuFiles.Add(lcuRoot + relativePath);
 	}

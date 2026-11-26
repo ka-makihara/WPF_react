@@ -19,6 +19,49 @@ public sealed class ConfigSupportTests
 	}
 
 	[Fact]
+	public async Task ReadWithUnitLinkAdditionsAsync_PreservesBuiltInGroupAndAddsMembersAndGroups()
+	{
+		string path = Path.GetTempFileName();
+		try
+		{
+			File.WriteAllText(path, """
+				{
+				  "units": [
+				    {
+				      "name": {"*": "FM-65"},
+				      "components": ["Palette", "ExtraPalette", "ExtraPalette"],
+				      "mode": "Folder",
+				      "files": ["extra/*.bin"]
+				    },
+				    {
+				      "name": {"*": "Extra Group"},
+				      "components": ["ExtraUnit"],
+				      "mode": "File",
+				      "files": ["unit/*.bin"]
+				    }
+				  ]
+				}
+				""");
+
+			await Config.ReadWithUnitLinkAdditionsAsync(path);
+
+			UnitLink existing = Config.units.Single(unit => unit.GetName() == "FM-65");
+			Assert.Equal(["Palette", "Palette_FPGA", "Palette_FPGA_GOWIN", "ExtraPalette"], existing.components);
+			Assert.Equal("File", existing.mode);
+			Assert.Contains("CHPalette/*.rom", existing.files);
+			Assert.DoesNotContain("extra/*.bin", existing.files);
+			UnitLink added = Config.units.Single(unit => unit.GetName() == "Extra Group");
+			Assert.Equal(["ExtraUnit"], added.components);
+			Assert.Equal(["unit/*.bin"], added.files);
+		}
+		finally
+		{
+			Config.ReadConfig();
+			File.Delete(path);
+		}
+	}
+
+	[Fact]
 	public void IsUnitSupported_ReturnsConfiguredSupportFlag()
 	{
 		Assert.True(Config.ReadConfig());

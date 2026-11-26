@@ -3,8 +3,10 @@ using WpfApp1_cmd.Services;
 
 public class ModuleUpdateService_TransferPlanTests
 {
-	[Fact]
-	public void Create_BuildsMachineAndLcuPathsFromUnitAndFuserFiles()
+	[Theory]
+	[InlineData(@"C:\Updates")]
+	[InlineData(@"C:\Updates\")]
+	public void Create_BuildsMachineAndLcuPathsFromUnitAndFuserFiles(string dataFolder)
 	{
 		var plans = ModuleUpdateService.CreateTransferPlans(
 			[
@@ -15,7 +17,7 @@ public class ModuleUpdateService_TransferPlanTests
 						new UpdateFileListEntry("UnitB", @"C:\Updates\Fuji\UnitB.bin", "")
 					])
 			],
-			@"C:\Updates",
+			dataFolder,
 			"/MCFiles");
 
 		var plan = Assert.Single(plans);

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using WpfApp1_cmd.Services;
 using YamlDotNet.Serialization;
 
 namespace WpfApp1_cmd.Models
@@ -51,6 +52,52 @@ namespace WpfApp1_cmd.Models
 			}
 
 			return true;
+		}
+
+		public static async Task ReadWithUnitLinkAdditionsAsync(
+			string? path, CancellationToken cancellationToken = default)
+		{
+			ReadConfig();
+			if (string.IsNullOrEmpty(path))
+				return;
+
+			var additions = await new UnitLinkConfigurationService()
+				.LoadEntriesAsync(path, cancellationToken);
+			foreach (var entry in additions)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				var existing = units.FirstOrDefault(unit =>
+					UnitLinkConfigurationMatcher.HasSameName(unit.name, entry.Name));
+				if (existing != null)
+				{
+					var existingComponents = new HashSet<string>(existing.components, StringComparer.Ordinal);
+					existing.components.AddRange(entry.Components.Where(existingComponents.Add));
+					continue;
+				}
+
+				units.Add(new UnitLink
+				{
+					name = entry.Name.ToDictionary(pair => pair.Key, pair => (object)pair.Value, StringComparer.Ordinal),
+					components = entry.Components.ToList(),
+					mode = entry.Mode,
+					files = entry.Files.ToList()
+				});
+			}
+		}
+
+		internal static UpdatePathGroupInput[] CreateUpdatePathGroupInputs(CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			var inputs = units.Select(link =>
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				return new UpdatePathGroupInput(
+					link.components.ToArray(),
+					link.name.Select(entry => KeyValuePair.Create(entry.Key, entry.Value?.ToString() ?? "")).ToArray(),
+					link.mode);
+			}).ToArray();
+			cancellationToken.ThrowIfCancellationRequested();
+			return inputs;
 		}
 
 		public static bool IsUnitSupported(string? unitName)

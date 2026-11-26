@@ -1016,6 +1016,13 @@ public sealed class LcuLineTreeItemBuilder(LcuLineTreeService treeService)
 		return treePlan;
 	}
 
+	internal LcuLineTreePlan CreateTreePlan(
+		LineInfo lineInfo,
+		IReadOnlyCollection<string?> supportedMachineTypes,
+		bool ignoreMachineType,
+		CancellationToken cancellationToken) =>
+		CreateSnapshot(lineInfo, supportedMachineTypes, ignoreMachineType, true, cancellationToken).Plan;
+
 	private TreeSnapshot CreateSnapshot(
 		LineInfo lineInfo,
 		IReadOnlyCollection<string?> supportedMachineTypes,
@@ -1092,7 +1099,7 @@ public sealed class LcuLineTreeItemBuilder(LcuLineTreeService treeService)
 		return new TreeSnapshot(plan, machinesByKey, basesByMachine);
 	}
 
-	private static string ResolveModuleIpAddress(string? ipAddress, int moduleIndex)
+	internal static string ResolveModuleIpAddress(string? ipAddress, int moduleIndex)
 	{
 		if (string.IsNullOrWhiteSpace(ipAddress))
 		{
@@ -2214,13 +2221,19 @@ public sealed record NeximLineRecord(
 
 public sealed record NeximLcuRepositoryResult(
 	IReadOnlyList<NeximLineRecord> Lines,
-	string? ErrorMessage);
+	string? ErrorMessage)
+{
+	public int? OracleErrorNumber { get; init; }
+}
 
 public sealed record NeximLcuTarget(string LineName, string LcuName, int ComputerId);
 
 public sealed record NeximLcuDirectoryResult(
 	IReadOnlyList<NeximLcuTarget> Targets,
-	string? ErrorMessage);
+	string? ErrorMessage)
+{
+	public int? OracleErrorNumber { get; init; }
+}
 
 public interface INeximLcuRepository
 {
@@ -2259,7 +2272,10 @@ public sealed class NeximLcuDirectoryService(INeximLcuRepository repository)
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();
-		return new NeximLcuDirectoryResult(targets, repositoryResult.ErrorMessage);
+		return new NeximLcuDirectoryResult(targets, repositoryResult.ErrorMessage)
+		{
+			OracleErrorNumber = repositoryResult.OracleErrorNumber
+		};
 	}
 }
 }
@@ -2343,6 +2359,14 @@ public sealed class OracleNeximLcuRepository : INeximLcuRepository
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
 			throw;
+		}
+		catch (OracleException exception)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			return new NeximLcuRepositoryResult(lines, exception.Message)
+			{
+				OracleErrorNumber = exception.Number
+			};
 		}
 		catch (Exception exception)
 		{

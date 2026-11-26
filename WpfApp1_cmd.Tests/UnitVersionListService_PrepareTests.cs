@@ -5,6 +5,78 @@ namespace WpfApp1_cmd.Tests;
 
 public sealed class UnitVersionListService_PrepareTests
 {
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Prepare_DoesNotDeselectInstalledMembersWhenOtherMembersAreNotInstalled(bool ignoreUnit)
+	{
+		var directory = Directory.CreateTempSubdirectory("unit-group-");
+		string installedPath = Path.Combine(directory.FullName, "installed.bin");
+		string absentPath = Path.Combine(directory.FullName, "absent.bin");
+		try
+		{
+			File.WriteAllText(installedPath, "installed");
+			File.WriteAllText(absentPath, "absent");
+			var service = CreateService();
+			var result = service.Prepare(new(
+				[new("Installed", "2.0"), new("Absent", "2.0", "absent.bin", null, "0")],
+				[new("Installed", "installed.bin", null, "0", "1.0")],
+				ignoreUnit ? [] : [new("GroupA", false, IsBlockedByNotInstalled: true)],
+				[new(["Installed", "Absent"], new Dictionary<string, string> { ["*"] = "GroupA" })],
+				"MachineA", directory.FullName + Path.DirectorySeparatorChar,
+				IgnoreVersion: false, IsModuleSelected: true, IsBackupData: false,
+				IsBaseUpdateInfo: false, UnifyGroupSelection: true, NotUpdateAttribute: 2,
+				IgnoreUnit: ignoreUnit));
+
+			var rows = service.Project(result, new Dictionary<string, string>()).ItemsToCreate;
+			Assert.True(rows.Single(unit => unit.Name == "Installed").IsSelected);
+			var absent = rows.Single(unit => unit.Name == "Absent");
+			Assert.Equal(ignoreUnit, absent.IsSelected);
+			Assert.Equal(!ignoreUnit, absent.IsBlockedByNotInstalled);
+		}
+		finally
+		{
+			File.Delete(installedPath);
+			File.Delete(absentPath);
+			directory.Delete();
+		}
+	}
+
+	[Fact]
+	public void Prepare_ShowsUngroupedInstalledUnitAsReadOnlyForGuiWhenIgnoreUnitIsFalse()
+	{
+		string file = Path.GetTempFileName();
+		try
+		{
+			var service = CreateService();
+			var result = service.Prepare(new(
+				[new("Standalone", "2.0")],
+				[new("Standalone", Path.GetFileName(file), null, "0", "1.0")],
+				[], [], "MachineA", Path.GetDirectoryName(file)! + Path.DirectorySeparatorChar,
+				IgnoreVersion: false, IsModuleSelected: true, IsBackupData: false,
+				IsBaseUpdateInfo: false, UnifyGroupSelection: true, NotUpdateAttribute: 2,
+				IgnoreUnit: false, ShowUnconfiguredUnitsAsUnknown: true));
+
+			var unit = Assert.Single(service.Project(result, new Dictionary<string, string>()).ItemsToCreate);
+			Assert.Equal("Unknown", unit.UnitGroup);
+			Assert.False(unit.IsSelected);
+			Assert.True(unit.IsBlockedByUnconfiguredGroup);
+			Assert.False(unit.IsBlockedByNotInstalled);
+
+			var row = new WpfApp1_cmd.Models.UnitVersion(unit.IsSelected)
+			{
+				IsBlockedByUnconfiguredGroup = unit.IsBlockedByUnconfiguredGroup
+			};
+			row.IsSelected.Value = true;
+			Assert.False(row.IsUpdatable);
+			Assert.False(row.IsSelected.Value);
+		}
+		finally
+		{
+			File.Delete(file);
+		}
+	}
+
 	[Fact]
 	public void Prepare_ThrowsWhenCancellationIsRequestedBeforePreparation()
 	{

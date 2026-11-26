@@ -1,4 +1,5 @@
 ﻿<mahApps:MetroWindow x:Class="WpfApp1_cmd.MainWindow"
+        AutomationProperties.AutomationId="MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -94,7 +95,8 @@
     </mah:MetroWindow.RightWindowCommands>
   
     <!-- Window 全体を覆うダイアログの表示用 -->
-    <materialDesign:DialogHost DialogTheme="Inherit" CloseOnClickAway="false" Identifier="MainWindow">
+    <materialDesign:DialogHost AutomationProperties.AutomationId="MainDialogHost"
+                                DialogTheme="Inherit" CloseOnClickAway="False" Identifier="MainWindow">
 
     <Grid>
         <Grid.ColumnDefinitions>
@@ -106,7 +108,8 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StatusBar Grid.Row="2" Grid.ColumnSpan="2" Padding="0,0,20,0" DataContext="{Binding StatusBar}">
+        <StatusBar Grid.Row="2" Grid.ColumnSpan="2" Padding="0,0,20,0"
+                   AutomationProperties.AutomationId="MainStatusBar" DataContext="{Binding StatusBar}">
             <StatusBar.ItemsPanel>
                 <ItemsPanelTemplate>
                     <Grid>
@@ -120,26 +123,32 @@
                 </ItemsPanelTemplate>
             </StatusBar.ItemsPanel>
             <StatusBarItem>
-                <TextBlock Text="{Binding Operation}" Margin="4,0,8,0" />
+                <TextBlock AutomationProperties.AutomationId="OperationStatus"
+                           Text="{Binding Operation}" Margin="4,0,8,0" />
             </StatusBarItem>
             <StatusBarItem Grid.Column="1" HorizontalContentAlignment="Stretch">
-                <TextBlock Text="{Binding Selection}" TextTrimming="CharacterEllipsis"
+                <TextBlock AutomationProperties.AutomationId="SelectionStatus"
+                           Text="{Binding Selection}" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Selection}" />
             </StatusBarItem>
             <StatusBarItem Grid.Column="2">
                 <StackPanel Orientation="Horizontal" Margin="8,0">
                     <TextBlock Text="{x:Static resources:Resource.StatusUnits}" Margin="0,0,4,0" />
-                    <TextBlock Text="{Binding UnitCount}" />
+                    <TextBlock AutomationProperties.AutomationId="SelectedUnitCount"
+                               Text="{Binding UnitCount}" />
                 </StackPanel>
             </StatusBarItem>
             <StatusBarItem Grid.Column="3" HorizontalContentAlignment="Stretch">
-                <TextBlock Text="{Binding DataFolder}" TextTrimming="CharacterEllipsis"
+                <TextBlock AutomationProperties.AutomationId="UpdateDataFolderStatus"
+                           Text="{Binding DataFolder}" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding DataFolder}" />
             </StatusBarItem>
         </StatusBar>
         <Menu IsMainMenu="True" Grid.ColumnSpan="2" >
             <MenuItem Header="{x:Static resources:Resource.MENU_File}" Visibility="{Binding IsFileMenuEnabled, Converter={StaticResource BoolToVisible}}">
-                <MenuItem Header="{x:Static resources:Resource.MENU_ReadUpdateData}" Icon="{materialDesign:PackIcon Kind=PresentOpen}" Command="{Binding FileOpenCommand}" />
+                <MenuItem AutomationProperties.AutomationId="ReadUpdateDataMenuItem"
+                          Header="{x:Static resources:Resource.MENU_ReadUpdateData}"
+                          Icon="{materialDesign:PackIcon Kind=PresentOpen}" Command="{Binding FileOpenCommand}" />
                 <Separator />
                 <MenuItem Header="{x:Static resources:Resource.BTN_Exit}" Icon="{materialDesign:PackIcon Kind=ExitToApp}" Command="{Binding QuitApplicationCommand}" />
                 <MenuItem Header="TestResultWindow" Icon="{materialDesign:PackIcon Kind=PrinterCheck}" Command="{Binding TestResultCommand}" />
@@ -181,7 +190,9 @@
                 <ColumnDefinition Width="3*" MinWidth="300" />
             </Grid.ColumnDefinitions>
 
-            <TreeView x:Name="lineView" Grid.Column="0" ItemsSource="{Binding TreeViewItems}" IsEnabled="{Binding IsTreeEnabled.Value, Mode=TwoWay}"
+            <TreeView x:Name="lineView" Grid.Column="0" ItemsSource="{Binding TreeViewItems}"
+                      AutomationProperties.AutomationId="TargetTree"
+                      IsEnabled="{Binding IsTreeEnabled.Value, Mode=TwoWay}"
                       VirtualizingPanel.IsVirtualizing="True"
                       VirtualizingPanel.VirtualizationMode="Recycling"
                       >
@@ -193,6 +204,7 @@
 
                 <TreeView.ItemContainerStyle>
                     <Style TargetType="{x:Type TreeViewItem}" BasedOn="{StaticResource MaterialDesignTreeViewItem}">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                         <Setter Property="Tag" Value="{Binding Path=DataContext, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type TreeView}}}" />
                         <Setter Property="ContextMenu" Value="{x:Null}"/>
                         <Setter Property="IsExpanded" Value="{Binding IsExpanded.Value, Mode=TwoWay}" />
@@ -226,11 +238,13 @@
                 <TreeView.ItemTemplate>
                     <HierarchicalDataTemplate ItemsSource="{Binding Children}">
                         <StackPanel Orientation="Horizontal">
-                            <CheckBox IsChecked="{Binding IsSelected.Value, Mode=TwoWay}"
+                            <CheckBox AutomationProperties.Name="{Binding Name}"
+                                IsChecked="{Binding IsSelected.Value, Mode=TwoWay}"
                                 Command="{Binding DataContext.TreeViewChkCommand, RelativeSource={RelativeSource FindAncestor,AncestorType={x:Type TreeView}}}"
                                 CommandParameter="{Binding}"
                                 VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding Name}" Margin="5,0,0,0" FontSize="16"
+                            <TextBlock AutomationProperties.AutomationId="TargetTreeItemLabel"
+                                       Text="{Binding Name}" Margin="5,0,0,0" FontSize="16"
                                        FontStyle="{Binding Path=ErrCode, Converter={StaticResource ErrorCodeToFontStyleConverter}}"
                                        Foreground="{Binding Path=Status, Converter={StaticResource StatusToForgroundConverter}}">
                                 <i:Interaction.Triggers>
@@ -286,8 +300,10 @@
                 </Grid.Resources>
 
                 <!-- ViewModel を切り替えて表示する -->
-                <materialDesign:DialogHost DialogTheme="Inherit" CloseOnClickAway="false" Identifier="DataGridView">
-                    <mahApps:TransitioningContentControl Content="{Binding ActiveView}" Transition="RightReplace"  />
+                <materialDesign:DialogHost AutomationProperties.AutomationId="DetailDialogHost"
+                                           DialogTheme="Inherit" CloseOnClickAway="False" Identifier="DataGridView">
+                    <mahApps:TransitioningContentControl AutomationProperties.AutomationId="ActiveDetailView"
+                                                         Content="{Binding ActiveView}" Transition="RightReplace"  />
                 </materialDesign:DialogHost>
 
                 <GridSplitter Grid.Row="1" Style="{StaticResource HorizontalGridSplitter}"
@@ -304,32 +320,41 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Execution Log" FontSize="16" FontWeight="Bold" Margin="0,0,10,2"
+                        <TextBlock AutomationProperties.AutomationId="ExecutionLogTitle"
+                                   Text="Execution Log" FontSize="16" FontWeight="Bold" Margin="0,0,10,2"
                                    VerticalAlignment="Center"/>
                         <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"
                                    VerticalAlignment="Center">
-                            <CheckBox Content="ERROR" IsChecked="{Binding ShowErrorLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterError"
+                                      Content="ERROR" IsChecked="{Binding ShowErrorLogs}"
                                       Foreground="{DynamicResource App.Log.ErrorBrush}" Margin="0,0,8,2"/>
-                            <CheckBox Content="WARNING" IsChecked="{Binding ShowWarningLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterWarning"
+                                      Content="WARNING" IsChecked="{Binding ShowWarningLogs}"
                                       Foreground="{DynamicResource App.Log.WarningBrush}" Margin="0,0,8,2"/>
-                            <CheckBox Content="INFO" IsChecked="{Binding ShowInfoLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterInfo"
+                                      Content="INFO" IsChecked="{Binding ShowInfoLogs}"
                                       Foreground="{DynamicResource App.Log.InfoBrush}" Margin="0,0,8,2"/>
                             <Border Background="{DynamicResource App.Log.FtpBackgroundBrush}"
                                     Margin="0,0,8,2" Padding="4,1">
-                                <CheckBox Content="FTP" IsChecked="{Binding ShowFtpLogs}"
+                                <CheckBox AutomationProperties.AutomationId="LogFilterFtp"
+                                          Content="FTP" IsChecked="{Binding ShowFtpLogs}"
                                           Foreground="{DynamicResource App.Log.FtpBrush}"/>
                             </Border>
-                            <CheckBox Content="LCU" IsChecked="{Binding ShowLcuLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterLcu"
+                                      Content="LCU" IsChecked="{Binding ShowLcuLogs}"
                                       Foreground="{DynamicResource App.Log.LcuBrush}" Margin="0,0,8,2"/>
-                            <CheckBox Content="Transfer" IsChecked="{Binding ShowTransferLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterTransfer"
+                                      Content="Transfer" IsChecked="{Binding ShowTransferLogs}"
                                       Foreground="{DynamicResource App.Log.TransferBrush}" Margin="0,0,8,2"/>
-                            <CheckBox Content="INSPECTION" IsChecked="{Binding ShowInspectionLogs}"
+                            <CheckBox AutomationProperties.AutomationId="LogFilterInspection"
+                                      Content="INSPECTION" IsChecked="{Binding ShowInspectionLogs}"
                                       Foreground="{DynamicResource App.Log.InspectionBrush}" Margin="0,0,8,2"/>
                         </WrapPanel>
                     </Grid>
                     <Border Grid.Row="1" BorderThickness="1" BorderBrush="{DynamicResource App.TextBrush}" Opacity="0.3"/>
 
                     <local:LogListBox x:Name="logMessage" Grid.Row="2" Margin="5"
+                                 AutomationProperties.AutomationId="ExecutionLog"
                                  BorderBrush="{DynamicResource MaterialDesignShadowBrush}" BorderThickness="1"
                                  ItemsSource="{Binding FilteredLogLines}">
                         <local:LogListBox.ContextMenu>
@@ -347,6 +372,7 @@
                 </Grid>
                     <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="5,10,1,16" HorizontalAlignment="Right" VerticalAlignment="Bottom" >
                         <Button Height="40" materialDesign:ButtonAssist.CornerRadius="5"
+                                AutomationProperties.AutomationId="StartTransferButton"
                                 Command="{Binding StartTransferCommand}"
                                 Style="{StaticResource MaterialDesignRaisedLightButton}"
                                 ToolTip="{x:Static resources:Resource.BTN_Transfer_Tooltip}"
@@ -369,6 +395,7 @@
                         </Button>
                         -->
                         <Button Height="40" materialDesign:ButtonAssist.CornerRadius="5"
+                                AutomationProperties.AutomationId="ExitApplicationButton"
                                 Command="{Binding QuitApplicationCommand}"
                                 Style="{StaticResource MaterialDesignRaisedLightButton}"
                                 ToolTip="{x:Static resources:Resource.BTN_Exit_Tooltip}"

@@ -89,7 +89,9 @@
                 </DataTemplate>
             </mah:MetroHeader.HeaderTemplate>
 
-            <DataGrid x:Name="MetroDataGrid" Margin="5" AutoGenerateColumns="False"
+            <local:AutomationGroupHost AutomationProperties.AutomationId="ModuleGroupHost">
+            <DataGrid x:Name="MetroDataGrid" AutomationProperties.AutomationId="ModuleUnitGrid"
+                      AutomationProperties.Name="{Binding ModuleName}" Margin="5" AutoGenerateColumns="False"
                       EnableColumnVirtualization="True" EnableRowVirtualization="True"
                       FontSize="20"
                       RowHeight="32" MinRowHeight="0"
@@ -104,6 +106,10 @@
                 <!-- 更新できない行(アップデート禁止・ファイルなし)をグレーアウトする -->
                 <DataGrid.RowStyle>
                     <Style TargetType="{x:Type DataGridRow}" BasedOn="{StaticResource MaterialDesignDataGridRow}">
+                        <Setter Property="AutomationProperties.AutomationId" Value="UnitRow" />
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                        <Setter Property="AutomationProperties.HelpText" Value="{Binding UnitGroup}" />
+                        <Setter Property="AutomationProperties.ItemStatus" Value="{Binding IsUpdatable}" />
                         <Setter Property="Background" Value="Transparent" />
                         <Setter Property="MinHeight" Value="0" />
                         <Setter Property="FontSize" Value="16" />
@@ -147,7 +153,9 @@
                                         IsChecked="{Binding Path=Items, Converter={StaticResource GroupToIsCheckedConverter}, Mode=OneWay, UpdateSourceTrigger=PropertyChanged}"
                                         IsChecked="{Binding Path=Items[0].IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                     -->
-                                    <CheckBox
+                                    <CheckBox AutomationProperties.AutomationId="UnitGroupSelect"
+                                        AutomationProperties.Name="{Binding Name}"
+                                        AutomationProperties.HelpText="{Binding ItemCount}"
                                         Command="{Binding DataContext.GroupCheckCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                         CommandParameter="{Binding}"
                                         >
@@ -192,7 +200,7 @@
                     <DataGridTemplateColumn Header="Select" Width="100" MinWidth="100">
                         <DataGridTemplateColumn.HeaderTemplate>
                             <DataTemplate>
-                                <CheckBox Content="ALL"
+                                <CheckBox AutomationProperties.AutomationId="UnitSelectAll" Content="ALL"
                                     FontSize="15"
                                     HorizontalAlignment="Center"
                                     IsChecked="{Binding DataContext.IsAllSelected, RelativeSource={RelativeSource AncestorType=DataGrid}}"
@@ -208,7 +216,10 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Grid>
-                                <CheckBox IsChecked="{Binding IsSelected.Value, UpdateSourceTrigger=PropertyChanged}"
+                                <CheckBox AutomationProperties.AutomationId="UnitSelect"
+                                    AutomationProperties.Name="{Binding Name}"
+                                    AutomationProperties.HelpText="{Binding UnitGroup}"
+                                    IsChecked="{Binding IsSelected.Value, UpdateSourceTrigger=PropertyChanged}"
                                     VerticalAlignment="Center"
                                     Command="{Binding DataContext.CheckBoxCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                     CommandParameter="{Binding}">
@@ -341,6 +352,7 @@
 
                 </DataGrid.Columns>
             </DataGrid>
+            </local:AutomationGroupHost>
         </mah:MetroHeader>
     </Grid>
 </UserControl>

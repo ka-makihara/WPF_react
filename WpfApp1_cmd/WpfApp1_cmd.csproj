@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <StartupObject>WpfApp1_cmd.Program</StartupObject>
     <PlatformTarget>x64</PlatformTarget>
 	<!-- 単一ファイルに纏める -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -15,6 +16,13 @@
     <Company>Fuji</Company>
     <Copyright>Fuji</Copyright>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GuiTestFaultInjection)' == 'true'">
+    <DefineConstants>$(DefineConstants);GUI_TEST_FAULT_INJECTION</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GuiTestFaultInjection)' == 'true'">
+    <Compile Include="..\FlaUiSmoke\GuiFaultTransferClient.cs" Link="GuiFaultTransferClient.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Remove="Resources\caution_32.png" />

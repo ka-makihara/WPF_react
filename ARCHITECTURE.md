@@ -1,5 +1,109 @@
 # 更新ツールのアプリケーション全体像
 
+## GUI自動検査の試行
+
+### スクリプトから実行
+
+対話可能なWindowsで、アプリの x64 Debug ビルド、.NET 9 SDK、FlaUiSmoke の復元済み依存関係を用意します。装置の情報取得を行う検査には、アプリのexeと同じフォルダーに x64 の `mcAccount.dll` が必要です。`WPF_react` フォルダーから、チェックボックス連携とオプション別検査を一括実行できます。
+
+アプリのビルド例（Visual Studio C++ ビルドツールが必要。MSBuild のパスは環境に合わせて変更）:
+
+```powershell
+$solutionDir = (Get-Location).Path.TrimEnd('\') + '\'
+& 'C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\MSBuild.exe' `
+  .\WpfApp1_cmd\WpfApp1_cmd.csproj /t:Build /p:Configuration=Debug /p:Platform=x64 "/p:SolutionDir=$solutionDir"
+```
+
+```powershell
+.\FlaUiSmoke\Run-GuiTests.ps1
+```
+
+既定の `Selection` は `Modules`、`Units`、`Parents`、`Options` の順に実行します。`-Scenario Smoke`、`Tree`、`Modules`、`Units`、`Parents`、`Options`、`Confirmation`、`BackupFailure` で個別実行もできます。`Smoke` は実機接続しません。`Tree` はDBとLCUからツリー情報を読み取り、その他の実機検査はさらに対象装置をロック・解除し、LCU上に一時ファイルを作成・削除します。既定の選択検査は `LINE-1 / Machine_1` の4モジュールを対象とし、バックアップや更新ファイルの転送は行いません。実行中はマウスとキーボードを操作しないでください。
+
+必要に応じて `-AppExe`、`-LaunchSettings`、`-ResultsRoot` で場所を指定できます。装置情報を取得する検査は、指定したexeと同じフォルダーに `mcAccount.dll` がない場合、実機に接続する前にエラー終了します。FlaUiSmoke は実行時にビルドします。通常のアプリのビルドと依存関係の復元は自動では行いません。パッケージ不足時は `dotnet restore .\FlaUiSmoke\FlaUiSmoke.csproj` を実行してください。
+
+```powershell
+.\FlaUiSmoke\Run-GuiTests.ps1 -Scenario Confirmation
+.\FlaUiSmoke\Run-GuiTests.ps1 -Scenario BackupFailure
+```
+
+`Confirmation` は代表の `LINE-1 / Machine_1 / 1-L` で対象なしの開始不可、1ユニット選択時の確認画面、キャンセル後の選択・ボタン状態を検査します。専用バックアップ先が作られずバックアップ・転送ログが出ないことを確認しますが、装置側ファイルやINFの前後比較は未実装です。
+
+`BackupFailure` は隔離環境でバックアップを開始し、FTPダウンロードを失敗させ、エラー表示と更新を開始しないことを確認します。通常の更新抑止判定も検査し、さらに万一バックアップが成功した場合の更新防止ガードを有効にします。GUI-006のキャンセル、終了操作などは未自動化です。このシナリオだけはVisual StudioのMSBuildとC++ビルドツールで障害注入専用アプリを結果フォルダー内にビルドし、ビルドログも保存します。通常のアプリ出力は上書きしません（中間ビルドファイルは共有します）。`-AppExe` を指定する場合は同じ `GuiTestFaultInjection=true` の専用ビルドが必要です。専用ビルドを通常利用しないでください。
+
+専用ビルドのFTPクライアントには、指定名のダウンロード失敗またはダウンロードしたローカルコピーの内容変更を一度だけ注入する仕組みがあります。後者はファイル内容の不一致を再現しますが、GUI-009の転送後検査シナリオにはまだ接続していません。通常ビルドには障害注入機構は含まれません。
+
+結果は既定で `%LOCALAPPDATA%\PeripheralTool\GuiTestResults` に実行ごとの新規フォルダーを作成して保存し、場所を表示します。各シナリオの標準出力・標準エラーと、実機アプリのログを保存します。ログには接続先などの情報が含まれます。終了コードは成功 `0`、失敗時は非ゼロ、`Options` で両オプションの差を確認できなかった場合は `3` です。`Units` で部分選択に必要なユニットが不足した場合は、その検査が `SKIP` と表示されるため、結果ログも確認してください。
+
+以下はスクリプトを使わずに各検査を直接実行する方法です。
+
+`FlaUiSmoke` は、アプリと同じ `LogListBox` のソースを使う検証画面を別プロセスで起動し、FlaUI（UIA3）でログ行を探して選択し、画面の選択結果が変化することを確認します。メイン画面やLCU接続、バックアップ、転送は実行しません。対話可能なWindowsデスクトップと.NET 9 SDKが必要です。
+
+```powershell
+dotnet run --project .\FlaUiSmoke\FlaUiSmoke.csproj
+```
+
+`PASS` と終了コード `0` は成功、それ以外は失敗です。検証用ウィンドウは実行後に閉じます。この試行は実アプリのメイン画面全体を検証するものではありません。
+
+### 実アプリのツリー検査
+
+対話可能なWindows上で、実アプリをビルドしてから明示的に実行します。Nexim DBの有効ラインとLCUの `/LCUWeb/api/lines` を読み取り、実アプリのツリーのライン・装置・モジュールの名前と階層をFlaUIで照合します。`--ignore_machineType=true` で全機種を表示対象とします。チェックボックスの操作、バックアップ、転送は実行しません。既存のアプリが稼働中の場合は開始しません。
+
+```powershell
+dotnet run --project .\FlaUiSmoke\FlaUiSmoke.csproj -- --actual-tree `
+  .\WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0\WpfApp1_cmd.exe `
+  .\WpfApp1_cmd\Properties\launchSettings.json `
+  C:\Temp\gui-tree-test-new.log
+```
+
+ログは既存でないパスを指定してください。GUIの `--gui-log-file` は指定されたファイルを新規作成し、既存ファイルを上書きしません。未指定時の通常の日次ログの動作は変わりません。テストログには接続先などの情報が含まれます。DBやLCUが取得できない場合、または表示が一致しない場合は成功になりません。検査プロセスが起動したアプリだけを終了します。DB接続情報は指定した起動プロファイルを読み込んでアプリに渡すため、実行中のプロセスのコマンドラインを参照できる利用者から見える可能性があります。
+
+`--actual-modules` は、上記のツリー検査に続いて `LINE-1 / Machine_1` の4モジュールを開き、装置からの情報取得とユニット一覧の表示を確認します。装置一覧の ALL 選択・解除、1モジュールの選択解除、ツリーとの状態一致も検査します。`--ignore_version=true` と `--ignore_machineType=true` を指定し、通常のユーザーモードで実行します。ユニットの値を独立した期待値と照合する検査ではありません。
+
+```powershell
+dotnet run --project .\FlaUiSmoke\FlaUiSmoke.csproj -- --actual-modules `
+  .\WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0\WpfApp1_cmd.exe `
+  .\WpfApp1_cmd\Properties\launchSettings.json `
+  C:\Temp\gui-module-test-new.log
+```
+
+実行には、アプリから読み込める場所または `PATH` に x64 の `mcAccount.dll` が必要です。装置の情報取得はロック・解除を含むコマンドを送り、LCU上に一時ファイルを作成・削除します。PC側の一時ファイルはログと同じ親フォルダーの専用ディレクトリに隔離します。失敗時は調査用に残し、そのパスを表示します。転送・バックアップは行いません。実行中はマウスとキーボードを操作しないでください。
+
+`--actual-units` は同じ4モジュールを管理者モードで開き、装置からの `UpdateCommon.inf` 取得成功を確認します。各モジュールで、ユニット・グループ・ALL・ツリーの選択／解除および部分選択の連携を検査します。`--ignore_version=true` と `--ignore_machineType=true` を指定します。選択可能なユニットが必要で、同じグループに2個以上なければグループの部分選択検査はスキップと表示します。実機への操作と実行上の注意は `--actual-modules` と同じです。
+
+```powershell
+dotnet run --project .\FlaUiSmoke\FlaUiSmoke.csproj -- --actual-units `
+  .\WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0\WpfApp1_cmd.exe `
+  .\WpfApp1_cmd\Properties\launchSettings.json `
+  C:\Temp\gui-unit-test-new.log
+```
+
+`-Scenario Parents`（直接実行では `--actual-parents`）は、代表対象 `LINE-1 / Machine_1 / 1-L` の情報を取得し、装置・ラインのツリーを直接選択／解除してユニット一覧に反映されることを確認します。また、装置一覧の表示中にモジュール・装置・ラインのツリーを操作し、一覧の各モジュールとALLの状態を確認します。管理者モード、`--ignore_version=true`、`--ignore_machineType=true` で実行します。ラインの操作は同じラインの他の装置の画面上の選択状態にも伝播しますが、情報取得対象は1-Lだけです。他装置の詳細な選択状態は検査しません。
+
+`--actual-options` は同じ4モジュールについて、`ignore_unit` と `ignore_version` の true／false の4組み合わせをそれぞれ起動して比較します。各条件で ALL・ユニットとグループ・ツリーの選択連携を確認し、条件間の一覧・選択可能状態の差を照合します。実際の装置データに差を確認できるユニットがない場合は `INCONCLUSIVE` と表示し、終了コード3を返します。指定したログ名に条件別の接尾辞を付けた4ファイルを新規作成するため、すべて未使用である必要があります。実機への操作と実行上の注意は `--actual-modules` と同じです。
+
+```powershell
+dotnet run --project .\FlaUiSmoke\FlaUiSmoke.csproj -- --actual-options `
+  .\WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0\WpfApp1_cmd.exe `
+  .\WpfApp1_cmd\Properties\launchSettings.json `
+  C:\Temp\gui-options-test-new.log
+```
+
+`GuiAutomationSmokeTests` は、同じ `LogListBox` をテスト用ウィンドウに表示し、WPFの AutomationPeer からログ行の名前を読み取り、SelectionItem パターンで選択した結果を確認します。こちらは外部クライアントを使わない単体テストです。
+
+対話可能なWindowsデスクトップで、Visual StudioのC++ビルドツールと.NET 9を用意し、`WPF_react` フォルダーから実行します。通常のテスト実行ではスキップされます。
+
+```powershell
+& 'C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\MSBuild.exe' `
+  .\WpfApp1_cmd.Tests\WpfApp1_cmd.Tests.csproj /t:Build /p:Configuration=Debug /p:Platform=x64
+$env:RUN_GUI_AUTOMATION = '1'
+dotnet vstest .\WpfApp1_cmd.Tests\bin\x64\Debug\net9.0-windows8.0\WpfApp1_cmd.Tests.dll `
+  '--TestCaseFilter:FullyQualifiedName~GuiAutomationSmokeTests'
+Remove-Item Env:\RUN_GUI_AUTOMATION
+```
+
+MSBuildのパスはVisual Studioのインストール先に合わせて変更してください。
+
 ## 目的
 
 WPFの画面から更新対象を選択し、更新データとターゲット側の `UpdateCommon.inf` をもとに、LCUおよび配下の装置・モジュールへファイルを配布するアプリケーションです。更新前に既存ファイルをツール側へバックアップし、転送結果や検査結果を画面・ログに記録します。
@@ -58,6 +162,10 @@ flowchart LR
 | `mcAccount`・外部DLL | アカウント情報や既存のLCU連携機能を提供 |
 
 ### 転送ファイルの参照パス
+
+`--ignore_unit=false` では、装置側 INF に未登録のメンバーだけを転送対象外とします。同じグループの登録済みメンバーには通常の更新条件を適用します。
+
+GUI のユニット一覧では、グループ未登録のユニットを `Unknown` にまとめます。`--ignore_unit=false` では表示のみで、選択・転送はできません。`true` の場合はユニットごとに更新条件を判定し、別の `Unknown` メンバーが未選択でも選択可能なユニットには影響しません。GUI なしの転送計画に `Unknown` が出るのは `true` の場合だけです。
 
 `--ignore_unit` の既定値は `false` です。更新データ側の `UpdateCommon.inf` にのみ定義されているユニットは、現在バージョンを「未インストール」として一覧表示します。`false` では選択・転送不可、`true` では通常のサポート・属性・更新ファイルの確認を満たす場合に転送可能です。転送成功した未インストールユニットのみ、装置へ戻す `UpdateCommon.inf` に属性・バージョン・参照パスを追加します。起動引数で明示した値は設定ファイルより優先されます。
 
