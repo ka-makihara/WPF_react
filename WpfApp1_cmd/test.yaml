@@ -1,0 +1,11 @@
+dataFolder: "C:\\Users\\ka.makihara\\develop\\peripheralTool\\UpdateData"
+backup: "C:\\Users\\ka.makihara\\develop\\peripheralTool\\backups"
+ignore_unit: false
+ignore_version: true
+ignore_machineType: true
+dbName: XEPDB1
+dbUser: makihara
+dbPass: wildgeese
+line: LINE-1
+machine: Machine_1
+module: [1-L]

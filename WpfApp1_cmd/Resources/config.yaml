@@ -84,7 +84,7 @@
       "support": true,
       "components": [ "BRemoteIO", "BRemoteIO_FPGA", "BRemoteIO_FPGA_GOWIN" ],
       "mode": "File",
-      "files": [ "BRemiteIO/*.rom", "BRIO_FPGA/*.jam" ]
+      "files": [ "BRemoteIO/*.rom", "BRIO_FPGA/*.jam" ]
     },
     {
       "name": {"*":"NXTR-Conveyor","AIMEXR":"RemoteIO"},
