@@ -7,7 +7,7 @@ public sealed class LcuUpdatePreparationService_DiagnosticTests
 {
 	[Theory]
 	[InlineData("LCU:HostA=Access Fail", true)]
-	[InlineData("LCU:HostA=FTP information Fail", false)]
+	[InlineData("LCU:HostA=Transfer account information Fail", false)]
 	public void CreateFailureProgressMessage_FormatsHost(
 		string expectedMessage,
 		bool connectionError)
@@ -23,7 +23,7 @@ public sealed class LcuUpdatePreparationService_DiagnosticTests
 	public void CreateProgressMessages_FormatsRemainingPreparationOutcomes()
 	{
 		Assert.Equal(
-			"LCU:HostA=FTP user, password Fail",
+			"LCU:HostA=Transfer user, key or password Fail",
 			LcuUpdatePreparationService.CreateFtpCredentialsErrorProgressMessage("HostA"));
 		Assert.Equal(
 			"LCU:HostA=LcuVersion Get Error",

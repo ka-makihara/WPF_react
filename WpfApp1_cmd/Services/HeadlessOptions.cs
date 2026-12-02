@@ -9,7 +9,7 @@ internal sealed class HeadlessArgumentException(string message) : Exception(mess
 internal sealed class HeadlessOptions
 {
     private static readonly HashSet<string> Lists = ["line", "machine", "module"];
-    private static readonly HashSet<string> Switches = ["dry-run", "execute", "inspection", "ignore_machineType", "ignore_unit", "ignore_version"];
+    private static readonly HashSet<string> Switches = ["dry-run", "execute", "inspection", "ignore_machineType", "ignore_unit", "ignore_version", "ftp"];
     private static readonly HashSet<string> Values =
         ["params", "config", "dataFolder", "log-file", "dbName", "dbHost", "dbUser", "dbPass", "step", "backup"];
 
@@ -24,6 +24,7 @@ internal sealed class HeadlessOptions
     public IReadOnlyList<string> Machines => options["machine"];
     public IReadOnlyList<string> Modules => options["module"];
     public bool Execute => bool.TryParse(Get("execute"), out bool execute) && execute;
+    public bool UseSftp => Get("ftp") is not string ftp || !bool.Parse(ftp);
 
     public static HeadlessOptions Parse(IEnumerable<string> arguments)
     {

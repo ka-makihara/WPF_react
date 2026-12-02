@@ -309,10 +309,21 @@ public sealed class HeadlessPreviewTests
         string[] targets = ["--line=L1", "--machine=all", "--module=all"];
         Assert.Throws<HeadlessArgumentException>(() => HeadlessOptions.Parse(targets));
         Assert.Throws<HeadlessArgumentException>(() => HeadlessOptions.Parse([.. targets, "--dry-run=false"]));
-        var options = HeadlessOptions.Parse([.. targets, "--execute", "--backup=backups", "--inspection"]);
+        var options = HeadlessOptions.Parse([.. targets, "--execute", "--backup=backups", "--inspection", "--ftp"]);
         Assert.True(options.Execute);
         Assert.Equal("backups", options.Get("backup"));
         Assert.Equal("true", options.Get("inspection"));
+        Assert.Equal("true", options.Get("ftp"));
+        Assert.False(options.UseSftp);
+    }
+
+    [Fact]
+    public void UsesSftpByDefaultAndRejectsRemovedSftpOption()
+    {
+        string[] targets = ["--dry-run", "--line=L1", "--machine=all", "--module=all"];
+        Assert.True(HeadlessOptions.Parse(targets).UseSftp);
+        Assert.True(HeadlessOptions.Parse([.. targets, "--ftp=false"]).UseSftp);
+        Assert.Throws<HeadlessArgumentException>(() => HeadlessOptions.Parse([.. targets, "--sftp"]));
     }
 
     [Theory]

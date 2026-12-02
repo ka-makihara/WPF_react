@@ -26,6 +26,8 @@ internal static class HeadlessPreview
         Func<string, string?>? resolveUnitGroup = null)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        bool useSftp = options.UseSftp;
+        IFileTransferClient fileTransferClient = FileTransferClientFactory.Create(useSftp, log);
         if (options.Get("config") is string config && !File.Exists(config))
             throw new HeadlessPreviewException("The --config unit-link file does not exist or is inaccessible.");
         await Config.ReadWithUnitLinkAdditionsAsync(options.Get("config"), cancellationToken);
@@ -55,7 +57,7 @@ internal static class HeadlessPreview
             : Config.Options.GetDefaultOption("ignore_machineType");
         foreach (var target in targets)
         {
-            using var lcu = new LcuCtrl(target.LcuName, target.ComputerId);
+            using var lcu = new LcuCtrl(target.LcuName, target.ComputerId, fileTransferClient);
             var response = await lineService.GetLineInfoAsync<LineInfo>(
                 new LcuCtrlLineInfoGateway(lcu), line => line?.Line?.Machines != null, cancellationToken);
             if (response.Data is not LineInfo line)
@@ -92,8 +94,8 @@ internal static class HeadlessPreview
             var unitService = new UnitVersionListService();
             foreach (var target in targets.Where(line => selected.Any(module => module.Line == line.LineName)))
             {
-                using var lcu = new LcuCtrl(target.LcuName, target.ComputerId);
-                var account = await new LcuInformationService(new LcuCtrlInformationGateway(lcu))
+                using var lcu = new LcuCtrl(target.LcuName, target.ComputerId, fileTransferClient);
+                var account = await new LcuInformationService(new LcuCtrlInformationGateway(lcu, useSftp))
                     .GetFtpAccountAsync(cancellationToken);
                 if (account.Status != LcuFtpAccountStatus.Available)
                     throw new HeadlessPreviewException($"Could not obtain staging credentials for {target.LineName}.");

@@ -26,7 +26,7 @@ namespace WpfApp1_cmd
     {
 		private readonly MainWindowViewModel viewModel;
 
-        public MainWindow()
+        public MainWindow(bool useSftp = true)
         {
 			// xaml の　<Window.DataContext>　と同じ意味
 #if GUI_TEST_FAULT_INJECTION
@@ -40,9 +40,11 @@ namespace WpfApp1_cmd
 			}
 			viewModel = new MainWindowViewModel(DialogCoordinator.Instance,
 				fileTransferClientDecorator: controlPath == null ? null :
-					client => new GuiFaultTransferClient(client, controlPath));
+					client => new GuiFaultTransferClient(client, controlPath),
+				useSftp: useSftp);
 #else
-			viewModel = new MainWindowViewModel(DialogCoordinator.Instance);
+			viewModel = new MainWindowViewModel(DialogCoordinator.Instance,
+				useSftp: useSftp);
 #endif
 			DataContext = viewModel;
 

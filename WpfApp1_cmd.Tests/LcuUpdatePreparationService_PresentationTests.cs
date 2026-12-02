@@ -13,11 +13,11 @@ public sealed class LcuUpdatePreparationService_PresentationTests
 	[InlineData(
 		LcuUpdatePreparationOutcome.FtpResponseError,
 		LcuUpdatePreparationActionType.SetProgressMessage,
-		"LCU:HostA=FTP information Fail")]
+		"LCU:HostA=Transfer account information Fail")]
 	[InlineData(
 		LcuUpdatePreparationOutcome.FtpCredentialsError,
 		LcuUpdatePreparationActionType.SetProgressMessage,
-		"LCU:HostA=FTP user, password Fail")]
+		"LCU:HostA=Transfer user, key or password Fail")]
 	public void Create_MapsEarlyFailuresToActions(
 		LcuUpdatePreparationOutcome outcome,
 		LcuUpdatePreparationActionType firstActionType,

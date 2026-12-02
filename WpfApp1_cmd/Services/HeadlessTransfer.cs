@@ -24,7 +24,9 @@ internal static class HeadlessTransfer
         var work = plan.Modules.Select(module => (
             Plan: module,
             Files: ModuleUpdateService.CreateStagingFiles(module.Transfer, plan.DataFolder, LcuRoot))).ToArray();
-        var staging = new LcuFolderUploadService(new FluentFtpFileTransferClient());
+        bool useSftp = options.UseSftp;
+        IFileTransferClient fileTransferClient = FileTransferClientFactory.Create(useSftp, log);
+        var staging = new LcuFolderUploadService(fileTransferClient);
         var sessions = new Dictionary<NeximLcuTarget, LcuCtrl>();
 
         try
@@ -32,9 +34,9 @@ internal static class HeadlessTransfer
             foreach (var target in work.GroupBy(item => item.Plan.Lcu))
             {
                 token.ThrowIfCancellationRequested();
-                var lcu = new LcuCtrl(target.Key.LcuName, target.Key.ComputerId);
+                var lcu = new LcuCtrl(target.Key.LcuName, target.Key.ComputerId, fileTransferClient);
                 sessions.Add(target.Key, lcu);
-                var information = new LcuInformationService(new LcuCtrlInformationGateway(lcu));
+                var information = new LcuInformationService(new LcuCtrlInformationGateway(lcu, useSftp));
                 var account = await information.GetFtpAccountAsync(token);
                 if (account.Status != LcuFtpAccountStatus.Available)
                     throw new HeadlessTransferException($"Staging credentials unavailable: {target.Key.LineName}.");

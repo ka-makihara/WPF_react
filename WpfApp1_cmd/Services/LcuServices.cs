@@ -2,11 +2,28 @@ namespace WpfApp1_cmd.Services
 {
 using WpfLcuCtrlLib;
 
-public sealed class LcuCtrlInformationGateway(LcuCtrl lcuCtrl) : ILcuInformationGateway
+public sealed class LcuCtrlInformationGateway(LcuCtrl lcuCtrl, bool useSftp = true) : ILcuInformationGateway
 {
 	public async Task<LcuFtpAccount?> GetFtpAccountAsync(
 		CancellationToken cancellationToken)
 	{
+		if (useSftp)
+		{
+			string sftpResponse = await lcuCtrl.LCU_Command(SFtpData.Command(), cancellationToken);
+			if (string.IsNullOrEmpty(sftpResponse) || sftpResponse == "Internal Server Error")
+				return null;
+			SFtpData? sftpAccount = SFtpData.FromJson(sftpResponse);
+			if (sftpAccount == null)
+				return null;
+
+			string? key = sftpAccount.username != null && sftpAccount.key != null
+				? SFtpData.GetPasswd(sftpAccount.username, sftpAccount.key)
+				: null;
+			if (string.IsNullOrWhiteSpace(key))
+				key = null;
+			return new(sftpAccount.username, key);
+		}
+
 		string response = await lcuCtrl.LCU_Command(FtpData.Command(), cancellationToken);
 		FtpData? account = FtpData.FromJson(response);
 		if (account == null)
@@ -139,7 +156,7 @@ public sealed class LcuFolderUploadProgressPresenter(
 			_progressCalculator.CalculateUploadProgress(
 				progress.TotalTransferredBytes,
 				totalBytes),
-			$"[FTP Upload] {progress.LocalFolder} => {lcuName}/{progress.RemoteFolder} ({progress.FolderBytes} bytes)");
+			$"[File Upload] {progress.LocalFolder} => {lcuName}/{progress.RemoteFolder} ({progress.FolderBytes} bytes)");
 	}
 }
 }
@@ -191,7 +208,7 @@ public sealed class LcuFolderUploadService(IFileTransferClient fileTransferClien
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!result.IsSuccess)
 				{
-					throw new IOException($"FTP staging failed: {file.LocalPath} -> {file.RemotePath}");
+					throw new IOException($"Staging failed: {file.LocalPath} -> {file.RemotePath}");
 				}
 			}
 		}
@@ -333,10 +350,10 @@ namespace WpfApp1_cmd.Services
 // LcuInformationService
 // -----------------------------------------------------------------------------
 // 役割:
-//   LCU の FTP アカウント・通信サービスのバージョン・空き容量を取得し、
+//   LCU の転送アカウント・通信サービスのバージョン・空き容量を取得し、
 //   ディスク容量確認ダイアログの表示内容を作る。
 // 処理の流れ:
-//   1. GetFtpAccountAsync          : 応答と資格情報を確認し、ユーザー名のドメインを除く。
+//   1. GetFtpAccountAsync          : 選択された方式の資格情報を確認し、ユーザー名のドメインを除く。
 //   2. GetVersionAsync             : Fuji LCU Communication Server Service の版を取り出す。
 //   3. GetDiskSpaceAsync           : D ドライブの空き容量を数値へ変換する。
 //   4. CreateDiskSpacePresentation : 空き容量または取得失敗の表示・ログを作る。
@@ -388,9 +405,9 @@ public sealed record LcuDiskSpaceCheckPresentation(
 /// <summary>LCU の基本情報取得と、ディスク容量確認の表示内容を扱う。</summary>
 public sealed class LcuInformationService(ILcuInformationGateway gateway)
 {
-	#region 1. FTP アカウント
+	#region 1. 転送アカウント
 
-	/// <summary>FTP アカウントを取得し、ドメイン付きユーザー名を正規化する。</summary>
+	/// <summary>転送アカウントを取得し、ドメイン付きユーザー名を正規化する。</summary>
 	public async Task<LcuFtpAccountResult> GetFtpAccountAsync(
 		CancellationToken cancellationToken)
 	{
@@ -1786,6 +1803,7 @@ public sealed class LcuUnitFileUploadService(
 		}
 		catch (Exception exception) when (
 			exception is FluentFTP.Exceptions.FtpException or
+			Renci.SshNet.Common.SshException or
 			IOException or
 			UnauthorizedAccessException or
 			InvalidOperationException or
@@ -2090,11 +2108,11 @@ public sealed class LcuUpdatePreparationService(
 
 	/// <summary>FTP 情報の応答取得失敗時の進捗メッセージを作る。</summary>
 	public static string CreateFtpResponseErrorProgressMessage(string? host) =>
-		$"LCU:{host}=FTP information Fail";
+		$"LCU:{host}=Transfer account information Fail";
 
 	/// <summary>FTP 資格情報の不足を示す進捗メッセージを作る。</summary>
 	public static string CreateFtpCredentialsErrorProgressMessage(string? host) =>
-		$"LCU:{host}=FTP user, password Fail";
+		$"LCU:{host}=Transfer user, key or password Fail";
 
 	/// <summary>バージョン取得失敗時の進捗メッセージを作る。</summary>
 	public static string CreateVersionErrorProgressMessage(string? host) =>

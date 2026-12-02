@@ -43,7 +43,8 @@ internal static class Program
         {
             Console.Out.WriteLine("Usage: WpfApp1_cmd.exe --nogui (--dry-run | --execute) --line NAME --machine NAME|all --module NAME|all");
             Console.Out.WriteLine("Repeat target options for multiple names, or use --params FILE.");
-            Console.Out.WriteLine("Options: --config FILE --dataFolder DIR --log-file FILE --step[=machine|module|unit]");
+            Console.Out.WriteLine("Options: --config FILE --dataFolder DIR --log-file FILE --step[=machine|module|unit] --ftp");
+            Console.Out.WriteLine("By default, SFTP is tried first and FTP is used if the connection fails. --ftp forces FTP.");
             Console.Out.WriteLine("--step=unit asks Y/N/Q after each plan group. With --execute, any --step asks before starting transfer.");
             Console.Out.WriteLine("Live options: --backup DIR --inspection[=true|false]. Do not run other updates against the same LCU.");
             Console.Out.WriteLine("For keyboard input in PowerShell, launch with Start-Process -NoNewWindow -Wait (no pipeline).");
@@ -191,7 +192,8 @@ internal static class Program
         }
         catch (Exception ex) when (ex is IOException or HttpRequestException or UnauthorizedAccessException
             or ArgumentException or InvalidDataException or JsonException or FormatException or OperationCanceledException
-            or FluentFTP.Exceptions.FtpException or System.Net.Sockets.SocketException or InvalidOperationException)
+            or FluentFTP.Exceptions.FtpException or Renci.SshNet.Common.SshException
+            or System.Net.Sockets.SocketException or InvalidOperationException)
         {
             Write($"{mode} failed ({ex.GetType().Name}). Check the input files and database/LCU connectivity.",
                 Console.Error);

@@ -66,6 +66,7 @@ namespace WpfApp1_cmd.ViewModel
 		private readonly IDialogCoordinator _dialogCoordinator;
 		private readonly WpfLcuCtrlLib.IFileTransferClient _fileTransferClient;
 		private readonly WpfLcuCtrlLib.ILcuWebApiClient? _webApiClient;
+		private readonly bool _useSftp;
 		private readonly ModuleBackupService _moduleBackupService = new();
 		private readonly LcuUnitFileUploadService _lcuUnitFileUploadService;
 		private readonly LcuFileUploadResultPresenter _lcuFileUploadResultPresenter = new();
@@ -788,14 +789,16 @@ namespace WpfApp1_cmd.ViewModel
 			IDialogCoordinator dialogCoordinator,
 			WpfLcuCtrlLib.IFileTransferClient? fileTransferClient = null,
 			WpfLcuCtrlLib.ILcuWebApiClient? webApiClient = null,
-			Func<WpfLcuCtrlLib.IFileTransferClient, WpfLcuCtrlLib.IFileTransferClient>? fileTransferClientDecorator = null)
+			Func<WpfLcuCtrlLib.IFileTransferClient, WpfLcuCtrlLib.IFileTransferClient>? fileTransferClientDecorator = null,
+			bool useSftp = true)
 		{
 			_dialogCoordinator = dialogCoordinator;
+			_useSftp = useSftp;
 			FilteredLogLines = CollectionViewSource.GetDefaultView(LogLines);
 			FilteredLogLines.Filter = FilterLogLine;
 			ClearLogCommand = new DelegateCommand(() => LogLines.Clear());
 			_fileTransferClient = fileTransferClient
-				?? new WpfLcuCtrlLib.FluentFtpFileTransferClient(AddCommunicationLog);
+				?? WpfLcuCtrlLib.FileTransferClientFactory.Create(useSftp, AddCommunicationLog);
 			if (fileTransferClientDecorator != null)
 				_fileTransferClient = fileTransferClientDecorator(_fileTransferClient);
 			_webApiClient = webApiClient;
@@ -1379,7 +1382,7 @@ namespace WpfApp1_cmd.ViewModel
 			{
 				LcuNetworkCheckResult checkResult = await _lcuNetworkCheckService.CheckAsync(
 					lcu.LcuCtrl.Name.Split(':')[0],
-					new LcuCtrlInformationGateway(lcu.LcuCtrl),
+					new LcuCtrlInformationGateway(lcu.LcuCtrl, _useSftp),
 					message => Debug.WriteLine(message));
 				LcuNetworkCheckPresentation presentation =
 					LcuNetworkCheckService.CreatePresentation(
@@ -1429,7 +1432,7 @@ namespace WpfApp1_cmd.ViewModel
 			using IDisposable status = StatusBar.BeginOperation(Resource.ReadLineInformation);
 			ArgumentNullException.ThrowIfNull(lcu);
 			AddLog(LcuUpdatePreparationService.CreateDiskSpaceCheckStartedMessage(lcu.Name));
-			LcuInformationService service = new(new LcuCtrlInformationGateway(lcu.LcuCtrl));
+			LcuInformationService service = new(new LcuCtrlInformationGateway(lcu.LcuCtrl, _useSftp));
 			LcuDiskSpaceResult result = await service.GetDiskSpaceAsync(cancellationToken);
 			if (!result.IsAvailable)
 			{
@@ -2571,6 +2574,7 @@ namespace WpfApp1_cmd.ViewModel
 			}
 			catch (Exception exception) when (
 				exception is FluentFTP.Exceptions.FtpException or
+				Renci.SshNet.Common.SshException or
 				IOException or UnauthorizedAccessException or InvalidOperationException or
 				ArgumentException or System.Net.Sockets.SocketException)
 			{
@@ -3191,6 +3195,7 @@ namespace WpfApp1_cmd.ViewModel
 				}
 				catch (Exception exception) when (
 					exception is FluentFTP.Exceptions.FtpException or
+					Renci.SshNet.Common.SshException or
 					IOException or UnauthorizedAccessException or InvalidOperationException or
 					ArgumentException or System.Net.Sockets.SocketException)
 				{
@@ -4373,7 +4378,7 @@ namespace WpfApp1_cmd.ViewModel
 			CancellationToken token,
 			IReadOnlyCollection<string?>? supportedMachineTypes = null)
 		{
-			LcuInformationService informationService = new( new LcuCtrlInformationGateway(lcu.LcuCtrl));
+			LcuInformationService informationService = new(new LcuCtrlInformationGateway(lcu.LcuCtrl, _useSftp));
 			LcuUpdatePreparationService preparationService = new( _lcuReachabilityService, informationService);
 
 			LcuUpdatePreparationResult preparation = await preparationService.PrepareAsync(

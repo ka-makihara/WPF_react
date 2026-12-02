@@ -417,7 +417,8 @@ namespace WpfApp1_cmd
 			Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
 			ThemeSettings.Initialize();
-			MainWindow mainWindow = new MainWindow();
+			bool useSftp = !ArgOptions.GetOptionBool("--ftp", ArgOptions.HasSwitch("--ftp"));
+			MainWindow mainWindow = new MainWindow(useSftp);
 			mainWindow.Show();
 		}
 
