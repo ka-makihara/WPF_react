@@ -13,6 +13,8 @@ public sealed class ConfigSupportTests
 
 		Assert.NotEmpty(Config.units);
 		Assert.False(Config.Options.GetDefaultOption("ignore_unit"));
+		Assert.Contains("NXTR", Config.Options.machineType);
+		Assert.Contains("AIMEXR", Config.Options.machineType);
 		Assert.False(Config.units.Single(unit => unit.GetName() == "Copla").support);
 		Assert.False(Config.units.Single(unit => unit.GetName() == "TrayPLC").support);
 		Assert.True(Config.units.Single(unit => unit.GetName() == "FM-65").support);
@@ -100,6 +102,27 @@ public sealed class ConfigSupportTests
 
 		unit.IsSelected.Value = true;
 
+		Assert.False(unit.IsSelected.Value);
+		Assert.False(unit.IsUpdatable);
+		Assert.Equal(Resource.NotApplicable, unit.UpdateStatus);
+	}
+
+	[Theory]
+	[InlineData("Copla_App")]
+	[InlineData("Copla_FW_FPGA")]
+	[InlineData("Copla_FW_FPGA_VER3")]
+	[InlineData("TrayPLC")]
+	public void ConfiguredUnsupportedComponents_CannotBeSelected(string componentName)
+	{
+		Assert.True(Config.ReadConfig());
+		UnitVersion unit = new(true)
+		{
+			IsSupported = Config.IsUnitSupported(componentName)
+		};
+
+		unit.IsSelected.Value = true;
+
+		Assert.False(unit.IsSupported);
 		Assert.False(unit.IsSelected.Value);
 		Assert.False(unit.IsUpdatable);
 		Assert.Equal(Resource.NotApplicable, unit.UpdateStatus);

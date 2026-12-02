@@ -147,6 +147,84 @@ public sealed class UnitVersionListService_PrepareTests
 		}
 	}
 
+	[Theory]
+	[InlineData("update.bin", "installed.bin", null, null)]
+	[InlineData("unit.bin", "unit.bin", "new.fus", "installed.fus")]
+	public void Prepare_IncludesSameVersionWhenUpdatePathDiffers(
+		string updatePath,
+		string installedPath,
+		string? updateFuserPath,
+		string? installedFuserPath)
+	{
+		string root = Path.Combine(Path.GetTempPath(), $"UnitVersionPreparation-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(root);
+		File.WriteAllText(Path.Combine(root, updatePath), "payload");
+		if (updateFuserPath != null)
+		{
+			File.WriteAllText(Path.Combine(root, updateFuserPath), "fuser");
+		}
+
+		try
+		{
+			UnitVersionPreparationResult result = CreateService().Prepare(
+				new UnitVersionPreparationRequest(
+					[new UpdateVersionCandidate("UnitA", "1.0", updatePath, updateFuserPath)],
+					[new UnitVersionDefinition("UnitA", installedPath, installedFuserPath, "0", "1.0")],
+					[],
+					[],
+					"MachineA",
+					root + Path.DirectorySeparatorChar,
+					IgnoreVersion: false,
+					IsModuleSelected: true,
+					IsBackupData: false,
+					IsBaseUpdateInfo: false,
+					UnifyGroupSelection: false,
+					NotUpdateAttribute: 2));
+
+			Assert.Empty(result.SkippedSameVersion);
+			UnitVersionPreparationItem item = Assert.Single(result.Items);
+			Assert.Equal(UnitVersionBuildOutcome.Created, item.BuildResult.Outcome);
+			Assert.True(item.BuildResult.IsSelected);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void Prepare_TreatsVersionNumbersAsExactStrings()
+	{
+		string root = Path.Combine(Path.GetTempPath(), $"UnitVersionPreparation-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(root);
+		File.WriteAllText(Path.Combine(root, "unit.bin"), "payload");
+
+		try
+		{
+			UnitVersionPreparationResult result = CreateService().Prepare(
+				new UnitVersionPreparationRequest(
+					[new UpdateVersionCandidate("UnitA", "V1.00", "unit.bin")],
+					[new UnitVersionDefinition("UnitA", "unit.bin", null, "0", "V1.0")],
+					[],
+					[],
+					"MachineA",
+					root + Path.DirectorySeparatorChar,
+					IgnoreVersion: false,
+					IsModuleSelected: true,
+					IsBackupData: false,
+					IsBaseUpdateInfo: false,
+					UnifyGroupSelection: false,
+					NotUpdateAttribute: 2));
+
+			Assert.Empty(result.SkippedSameVersion);
+			Assert.True(Assert.Single(result.Items).BuildResult.IsSelected);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
 	[Fact]
 	public void Prepare_DoesNotUnifyGroupsWhenNotRequested()
 	{

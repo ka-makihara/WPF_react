@@ -48,47 +48,67 @@ internal static class HeadlessTransfer
                     throw new HeadlessTransferException($"LCU staging space unavailable or insufficient: {target.Key.LineName} (requires {required} bytes).");
             }
 
-            if (backupRoot != null)
-            {
-                var backup = new ModuleBackupService();
-                string run = $"headless-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}";
-                for (int i = 0; i < work.Length; i++)
+            await ExecutePreparedAsync(work, backupRoot,
+                item => new LcuModuleBackupGateway(sessions[item.Lcu]),
+                (item, files, ct) =>
                 {
-                    token.ThrowIfCancellationRequested();
-                    var item = work[i].Plan;
-                    var module = item.Module;
-                    string destination = Path.Combine(backupRoot, run, $"module-{i + 1:D3}");
-                    var paths = backup.BuildUpdatePaths(backup.SelectOverwrittenPaths(item.InstalledPaths,
-                        item.Transfer.Plans.SelectMany(group => group.MachineFiles), token), token);
-                    log($"[Backup] {Label(module)} -> {destination}");
-                    var result = await backup.BackupAsync(new(item.Lcu.LcuName, module.Machine, module.Module,
-                        module.IpAddress, module.Position, destination, paths,
-                        $"/{Define.MC_PERIPHERAL_PATH}{Define.UPDATE_INFO_FILE}", LcuRoot + "/", Define.TXT_ENCODING),
-                        new LcuModuleBackupGateway(sessions[item.Lcu]), token);
-                    if (result != ModuleBackupResult.Succeeded)
-                        throw new HeadlessTransferException($"Backup failed: {Label(module)} ({result}).");
-                }
-            }
-
-            foreach (var item in work)
-            {
-                token.ThrowIfCancellationRequested();
-                var lcu = sessions[item.Plan.Lcu];
-                string host = lcu.Name.Split(':')[0];
-                string label = Label(item.Plan.Module);
-                log($"[Transfer] {label}: staging {item.Files.Length} file(s). On failure or cancellation, staging is not cleared.");
-                await staging.UploadModuleFilesAsync(host, lcu.FtpUser, lcu.FtpPassword, item.Files, token);
-                await ExecuteModuleAsync(item.Plan, plan.DataFolder, credentials, inspection,
-                    new LcuPostMcFileTransferGateway(lcu), new LcuModuleTransferInspectionGateway(lcu),
-                    new LcuUpdateCommonDeploymentGateway(lcu),
-                    ct => staging.ClearModuleFilesAsync(host, lcu.FtpUser, lcu.FtpPassword, ct), log, token);
-                log($"[Transfer] {label}: completed.");
-            }
+                    var lcu = sessions[item.Lcu];
+                    return staging.UploadModuleFilesAsync(lcu.Name.Split(':')[0], lcu.FtpUser, lcu.FtpPassword, files, ct);
+                },
+                (item, ct) =>
+                {
+                    var lcu = sessions[item.Lcu];
+                    string host = lcu.Name.Split(':')[0];
+                    return ExecuteModuleAsync(item, plan.DataFolder, credentials, inspection,
+                        new LcuPostMcFileTransferGateway(lcu), new LcuModuleTransferInspectionGateway(lcu),
+                        new LcuUpdateCommonDeploymentGateway(lcu),
+                        clearToken => staging.ClearModuleFilesAsync(host, lcu.FtpUser, lcu.FtpPassword, clearToken), log, ct);
+                }, log, token);
         }
         finally
         {
             foreach (var lcu in sessions.Values)
                 lcu.Dispose();
+        }
+    }
+
+    internal static async Task ExecutePreparedAsync(
+        IReadOnlyList<(HeadlessModulePlan Plan, FileTransferRequest[] Files)> work, string? backupRoot,
+        Func<HeadlessModulePlan, IModuleBackupGateway> backupGateway,
+        Func<HeadlessModulePlan, IReadOnlyList<FileTransferRequest>, CancellationToken, Task> stage,
+        Func<HeadlessModulePlan, CancellationToken, Task> transfer,
+        Action<string> log, CancellationToken token)
+    {
+        if (backupRoot != null)
+        {
+            var backup = new ModuleBackupService();
+            string run = $"headless-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}";
+            for (int i = 0; i < work.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var item = work[i].Plan;
+                var module = item.Module;
+                string destination = Path.Combine(backupRoot, run, $"module-{i + 1:D3}");
+                var paths = backup.BuildUpdatePaths(backup.SelectOverwrittenPaths(item.InstalledPaths,
+                    item.Transfer.Plans.SelectMany(group => group.MachineFiles), token), token);
+                log($"[Backup] {Label(module)} -> {destination}");
+                var result = await backup.BackupAsync(new(item.Lcu.LineName, module.Machine, module.Module,
+                    module.IpAddress, module.Position, destination, paths,
+                    $"/{Define.MC_PERIPHERAL_PATH}{Define.UPDATE_INFO_FILE}", LcuRoot + "/", Define.TXT_ENCODING),
+                    backupGateway(item), token);
+                if (result != ModuleBackupResult.Succeeded)
+                    throw new HeadlessTransferException($"Backup failed: {Label(module)} ({result}).");
+            }
+        }
+
+        foreach (var item in work)
+        {
+            token.ThrowIfCancellationRequested();
+            string label = Label(item.Plan.Module);
+            log($"[Transfer] {label}: staging {item.Files.Length} file(s). On failure or cancellation, staging is not cleared.");
+            await stage(item.Plan, item.Files, token);
+            await transfer(item.Plan, token);
+            log($"[Transfer] {label}: completed.");
         }
     }
 
@@ -153,7 +173,7 @@ internal static class HeadlessTransfer
 
             // Reflect complete groups even if a subsequent group's transfer failed.
             lines = UpdateCommonService.SetTransferredFilePaths(lines, updated.Values.ToArray(), token);
-            var expected = updated.Values.Select(version => new UpdateCommonVersionUnit(version.Name!, version.NewVersion)).ToArray();
+            var expected = UpdateCommonService.CreateExpectedVersions(plan.InstalledVersions, updated.Values.ToArray());
             var deployment = await common.DeployIfNeededAsync(new(0, completedFiles,
                 new(module.Machine, module.IpAddress, module.Position, Define.MC_PERIPHERAL_PATH, lines, temp.FullName,
                     Path.Combine(temp.FullName, "inf-check"), Define.UPDATE_INFO_FILE, Define.TXT_ENCODING, inspection, inspection),
@@ -161,8 +181,19 @@ internal static class HeadlessTransfer
             if (deployment.WasDeployed && !deployment.UploadSucceeded)
                 throw new HeadlessTransferException($"UpdateCommon.inf upload failed: {label}.");
             if (deployment.WasDeployed && inspection &&
-                (!deployment.InspectionDownloadSucceeded || !VersionsMatch(deployment.Inspection, expected)))
+                (!deployment.InspectionDownloadSucceeded || !UpdateCommonService.VersionsMatch(deployment.Inspection, expected)))
+            {
+                if (deployment.Inspection is { } result)
+                {
+                    if (result.ReadError != null)
+                        log($"[Inspection] {label}: UpdateCommon.inf read failed: {result.ReadError}");
+                    foreach (var entry in result.Entries.Where(entry => entry.Status == UpdateCommonVersionStatus.Mismatched))
+                        log($"[Inspection] {label}: version mismatch: {entry.Section} (expected {entry.CurrentVersion}, actual {entry.Version}).");
+                    foreach (string section in UpdateCommonService.MissingExpectedSections(result, expected))
+                        log($"[Inspection] {label}: missing section: {section}");
+                }
                 throw new HeadlessTransferException($"UpdateCommon.inf inspection failed: {label}.");
+            }
             if (!transfer.IsSuccess || !inspectionSucceeded)
                 throw new HeadlessTransferException($"Transfer or file inspection failed: {label}. LCU staging retained.");
 
@@ -174,12 +205,6 @@ internal static class HeadlessTransfer
             temp.Delete(recursive: true);
         }
     }
-
-    private static bool VersionsMatch(UpdateCommonVersionInspectionResult? result, UpdateCommonVersionUnit[] expected) =>
-        result is { FileExists: true, ReadError: null } &&
-        !result.Entries.Any(entry => entry.Status == UpdateCommonVersionStatus.Mismatched) &&
-        expected.All(unit => result.Entries.Any(entry =>
-            entry.Section == unit.Name && entry.Status == UpdateCommonVersionStatus.Matched));
 
     private static string Label(HeadlessModule module) => $"{module.Line} / {module.Machine} / {module.Module}";
 }

@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
 using FlaUI.UIA3;
 using Oracle.ManagedDataAccess.Client;
 
@@ -14,18 +18,158 @@ internal static class ActualTreeInspection
 {
 	private sealed record Target(string Line, string Host);
 	private sealed record Machine(string Name, string[] Modules);
-	private sealed record Line(string Name, Machine[]? Machines);
+	private sealed record Line(string Name, Machine[]? Machines, string Host);
 	internal sealed record UnitSnapshot(
 		Dictionary<(string Group, string Unit), bool> Rows,
 		Dictionary<(string Group, string Unit), bool?> Units,
-		Dictionary<string, (int Count, bool? Selected)> Groups);
+		Dictionary<string, (int Count, bool? Selected)> Groups,
+		Dictionary<(string Group, string Unit), string> Statuses,
+		Dictionary<(string Group, string Unit), string> PreviousVersions);
+
+	internal static int RunDataFailure(string executable, string launchSettings, string logPath, bool locked)
+	{
+		CheckSafeToStart();
+		logPath = Path.GetFullPath(logPath);
+		if (File.Exists(logPath))
+			throw new IOException("The GUI test log already exists; choose a new path.");
+		string temp = Path.Combine(Path.GetDirectoryName(logPath)!, $"gui-data-failure-{Guid.NewGuid():N}");
+		string folder = Path.Combine(temp, "data");
+		string inf = Path.Combine(folder, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf");
+		Directory.CreateDirectory(Path.GetDirectoryName(inf)!);
+		FileStream? lockedFile = null;
+		Process? process = null;
+		bool completed = false;
+		try
+		{
+			if (locked)
+			{
+				File.WriteAllText(inf, "[A]\nVersion=1\n");
+				lockedFile = new FileStream(inf, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+			}
+			using var unavailableDatabase = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+			unavailableDatabase.ExclusiveAddressUse = true;
+			unavailableDatabase.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+			int port = ((IPEndPoint)unavailableDatabase.LocalEndPoint!).Port;
+			Dictionary<string, string> options = ReadOptions(launchSettings);
+			options["--dataFolder"] = folder;
+			options["--dbHost"] = $"127.0.0.1:{port}";
+			var start = new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false };
+			start.Environment["TMP"] = temp;
+			start.Environment["TEMP"] = temp;
+			start.Environment.Remove("PERIPHERAL_GUI_FAULT_FILE");
+			start.Environment["PERIPHERAL_GUI_FAULT_NO_UPDATE"] = "1";
+			foreach ((string name, string value) in options)
+			{
+				start.ArgumentList.Add(name);
+				start.ArgumentList.Add(value);
+			}
+			start.ArgumentList.Add("--gui-log-file");
+			start.ArgumentList.Add(logPath);
+			process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the application.");
+			using var application = FlaUI.Core.Application.Attach(process.Id);
+			using var automation = new UIA3Automation();
+			AutomationElement window = application.GetMainWindow(automation, TimeSpan.FromSeconds(30))
+				?? throw new TimeoutException("The application window did not appear.");
+			DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+			AutomationElement? error;
+			do
+			{
+				if (process.HasExited)
+					throw new InvalidOperationException("Application exited before reporting the update data failure.");
+				error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+				if (error is { IsOffscreen: false })
+					break;
+				Thread.Sleep(250);
+			} while (DateTime.UtcNow < deadline);
+			string expectedCode = locked ? "ErrorCode=0x0E000001" : "ErrorCode=0x0E000002";
+			if (error is not { IsOffscreen: false } || error.Name != expectedCode)
+				throw new InvalidOperationException($"Expected {expectedCode}, found: {error?.Name}");
+			string detail = RequiredElement(window, "MessageDialogDetail").Name;
+			string[] details = locked
+				? ["バージョンアップ用のデータが読み込めません", "Can not read Update data.", "UpdateData not found."]
+				: ["アップデートデータが見つかりません", "Undefined UpdateData.", "Undefined UpdateData"];
+			if (!details.Contains(detail, StringComparer.Ordinal))
+				throw new InvalidOperationException($"Unexpected update data error detail: {detail}");
+			string log = ReadLog(logPath);
+			if (locked && !log.Contains("Read Error:", StringComparison.Ordinal))
+				throw new InvalidOperationException("The update data read failure was not logged.");
+			if (log.Contains("NeximDB LCU list=", StringComparison.Ordinal)
+				|| log.Contains("LoadLineInfo End", StringComparison.Ordinal)
+				|| log.Contains("[BACKUP]", StringComparison.Ordinal)
+				|| log.Contains("[Transfer]", StringComparison.Ordinal))
+				throw new InvalidOperationException("Line loading, backup, or transfer ran despite the update data failure.");
+			RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+			deadline = DateTime.UtcNow.AddSeconds(15);
+			while (DateTime.UtcNow < deadline
+				&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
+				Thread.Sleep(100);
+			if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false }
+				|| RequiredElement(window, "TargetTree").AsTree().Items.Length != 0
+				|| RequiredElement(window, "StartTransferButton").IsEnabled)
+				throw new InvalidOperationException("The startup error was not dismissed or transfer remained enabled.");
+			Console.WriteLine($"PASS: {(locked ? "locked" : "missing")} update INF reports {expectedCode}, skips line loading and disables transfer.");
+			completed = true;
+			return 0;
+		}
+		finally
+		{
+			if (process != null)
+			{
+				if (!process.HasExited)
+				{
+					process.Kill();
+					process.WaitForExit();
+				}
+				process.Dispose();
+			}
+			lockedFile?.Dispose();
+			if (completed)
+				Directory.Delete(temp, recursive: true);
+			else
+				Console.Error.WriteLine($"GUI test files retained: {temp}");
+		}
+	}
 
 	internal static int Run(string executable, string launchSettings, string logPath, bool inspectModules = false,
 		bool inspectUnits = false, bool inspectParents = false, Dictionary<string, UnitSnapshot>? optionSnapshots = null,
 		bool ignoreUnit = false, bool ignoreVersion = true, bool inspectConfirmation = false,
-		bool inspectBackupFailure = false)
+		bool inspectBackupFailure = false, string? liveDataFolder = null, string? liveBackupFolder = null,
+		bool inspectLiveMismatch = false, bool inspectBackupCancel = false, bool inspectFolder = false,
+		bool inspectLineFailure = false, bool inspectVersions = false, bool inspectVersionFailure = false,
+		bool inspectVersionFallback = false, bool inspectRefreshFailure = false, bool inspectRefreshException = false,
+		bool inspectLiveVirtual = false, bool inspectVirtualInfMismatch = false, bool inspectVirtualCancel = false,
+		bool inspectVirtualProgress = false, bool inspectVirtualPathChange = false, bool inspectVirtualFileMismatch = false,
+		bool inspectVirtualPathMismatch = false, bool inspectBackupFailureSecond = false,
+		bool inspectBackupFolderFailure = false, string? virtualOptionsFolder = null,
+		bool inspectUnsupportedMachine = false, string? virtualInspectionId = null)
 	{
 		Dictionary<string, string> options = ReadOptions(launchSettings);
+		if (virtualOptionsFolder != null)
+		{
+			if (optionSnapshots == null)
+				throw new ArgumentException("Virtual options data requires option inspection.");
+			options["--dataFolder"] = Path.GetFullPath(virtualOptionsFolder);
+			options["--config"] = Path.Combine(options["--dataFolder"], "groups.json");
+		}
+		bool inspectTransfer = liveDataFolder != null && liveBackupFolder != null;
+		if ((liveDataFolder == null) != (liveBackupFolder == null))
+			throw new ArgumentException("Live transfer requires both a data folder and a backup folder.");
+		if (inspectLiveMismatch && !inspectTransfer)
+			throw new ArgumentException("Mismatch injection requires a live transfer.");
+		bool[] virtualScenarios = [inspectVirtualInfMismatch, inspectVirtualCancel, inspectVirtualProgress,
+			inspectVirtualPathChange, inspectVirtualFileMismatch, inspectVirtualPathMismatch];
+		if ((inspectLiveVirtual && !inspectTransfer) || (virtualScenarios.Any(value => value) && !inspectLiveVirtual)
+			|| virtualScenarios.Count(value => value) > 1)
+			throw new ArgumentException("Virtual transfer inspection requires a virtual live fixture.");
+		if (inspectTransfer)
+			options["--dataFolder"] = Path.GetFullPath(liveDataFolder!);
+		if (inspectLiveVirtual)
+		{
+			string config = Path.Combine(Path.GetFullPath(liveDataFolder!), "groups.json");
+			if (!File.Exists(config))
+				throw new FileNotFoundException("Virtual group configuration is missing.", config);
+			options["--config"] = config;
+		}
 		string folder = options["--dataFolder"];
 		if (File.Exists(Path.Combine(folder, "Peripheral.bin")))
 			throw new InvalidOperationException("The update folder contains Peripheral.bin; automatic extraction is not allowed in this test.");
@@ -33,11 +177,34 @@ internal static class ActualTreeInspection
 		if (!File.Exists(inf))
 			throw new FileNotFoundException("The update data INF does not exist.", inf);
 
-		Line[] expected = LoadExpected(options);
-		if (expected.Length == 0)
+		Line[] expected = inspectLineFailure ? [] : LoadExpected(options);
+		if (!inspectLineFailure && expected.Length == 0)
 			throw new InvalidOperationException("The database returned no eligible lines; no tree comparison is possible.");
+		if (inspectTransfer)
+		{
+			if (expected.Single(line => line.Name == "LINE-1").Host != "192.168.50.10")
+				throw new InvalidOperationException("LINE-1 is not connected to the approved LCU.");
+			using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+			XElement root = XDocument.Parse(client.GetStringAsync("http://192.168.50.10/LCUWeb/api/lines").GetAwaiter().GetResult()).Root
+				?? throw new InvalidDataException("LCU line information is empty.");
+			var bases = root.Descendants("machine").Where(machine => Required(machine, "machineName") == "Machine_1")
+				.SelectMany(machine => machine.Descendants("base"))
+				.Where(item => item.Descendants("module").Any(module => Required(module, "dispModule") == "1-L"))
+				.ToArray();
+			if (bases.Length != 1 || Required(bases[0], "ipAddr") != "192.168.50.11")
+				throw new InvalidOperationException("Machine_1 / 1-L is not the approved device.");
+		}
 
 		CheckSafeToStart();
+		using Socket? unavailableDatabase = inspectLineFailure
+			? new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) : null;
+		if (unavailableDatabase != null)
+		{
+			unavailableDatabase.ExclusiveAddressUse = true;
+			unavailableDatabase.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+			int port = ((IPEndPoint)unavailableDatabase.LocalEndPoint!).Port;
+			options["--dbHost"] = $"127.0.0.1:{port}";
+		}
 		logPath = Path.GetFullPath(logPath);
 		if (File.Exists(logPath))
 			throw new IOException("The GUI test log already exists; choose a new path.");
@@ -45,7 +212,7 @@ internal static class ActualTreeInspection
 		start.Environment.Remove("PERIPHERAL_GUI_FAULT_FILE");
 		start.Environment.Remove("PERIPHERAL_GUI_FAULT_NO_UPDATE");
 		string? temp = null;
-		if (inspectModules || inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || optionSnapshots != null)
+		if (inspectModules || inspectVersions || inspectVersionFailure || inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || inspectBackupCancel || inspectFolder || inspectLineFailure || inspectRefreshFailure || inspectTransfer || optionSnapshots != null || inspectUnsupportedMachine)
 		{
 			temp = Path.Combine(Path.GetDirectoryName(logPath)!, $"gui-temp-{Guid.NewGuid():N}");
 			Directory.CreateDirectory(temp);
@@ -54,17 +221,41 @@ internal static class ActualTreeInspection
 			start.ArgumentList.Add($"--ignore_version={ignoreVersion.ToString().ToLowerInvariant()}");
 			if (optionSnapshots != null)
 				start.ArgumentList.Add($"--ignore_unit={ignoreUnit.ToString().ToLowerInvariant()}");
-			if (inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || optionSnapshots != null)
+			if (inspectVersions || inspectVersionFallback || inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || inspectBackupCancel || inspectFolder || inspectTransfer || optionSnapshots != null)
 				start.ArgumentList.Add("--mode=administrator");
-			if (inspectConfirmation || inspectBackupFailure)
+			if (inspectConfirmation || inspectBackupFailure || inspectBackupCancel || inspectTransfer)
 			{
 				start.ArgumentList.Add("--backup");
-				start.ArgumentList.Add(Path.Combine(temp, "backup"));
+				start.ArgumentList.Add(inspectTransfer ? Path.GetFullPath(liveBackupFolder!) : Path.Combine(temp, "backup"));
 			}
-			if (inspectBackupFailure)
+			if (inspectTransfer)
+				start.ArgumentList.Add("--inspection=true");
+			if (inspectBackupFailure || inspectBackupCancel || inspectVersionFailure || inspectRefreshFailure)
 			{
 				start.Environment["PERIPHERAL_GUI_FAULT_FILE"] = Path.Combine(temp, "fault.json");
 				start.Environment["PERIPHERAL_GUI_FAULT_NO_UPDATE"] = "1";
+			}
+			if (inspectLiveMismatch || inspectLiveVirtual)
+				start.Environment["PERIPHERAL_GUI_FAULT_FILE"] = Path.Combine(temp, "fault.json");
+			if (virtualOptionsFolder != null)
+			{
+				string fault = Path.Combine(temp, "fault.json");
+				start.Environment["PERIPHERAL_GUI_FAULT_FILE"] = fault;
+				start.Environment["PERIPHERAL_GUI_FAULT_NO_UPDATE"] = "1";
+				File.WriteAllText(fault, JsonSerializer.Serialize(new
+				{
+					Mode = "download-inf-fixture", FileName = "UpdateCommon.inf",
+					LocalRoot = Path.Combine(temp, "MCFiles"),
+					ReplacementFile = Path.Combine(options["--dataFolder"], "installed.inf")
+				}));
+			}
+			if (inspectUnsupportedMachine)
+			{
+				string fault = Path.Combine(temp!, "fault.json");
+				start.Environment["PERIPHERAL_GUI_FAULT_FILE"] = fault;
+				start.Environment["PERIPHERAL_GUI_FAULT_NO_UPDATE"] = "1";
+				File.WriteAllText(fault, "{}");
+				File.WriteAllText(fault + ".line", "line-info-unsupported-machine");
 			}
 		}
 		foreach ((string name, string value) in options)
@@ -84,27 +275,67 @@ internal static class ActualTreeInspection
 			using var automation = new UIA3Automation();
 			var window = application.GetMainWindow(automation, TimeSpan.FromSeconds(30))
 				?? throw new TimeoutException("The application window did not appear.");
+			if (inspectLineFailure)
+			{
+				InspectLineFailure(window, process, logPath);
+				completed = true;
+				return 0;
+			}
 			var tree = WaitForTree(window, process, expected.Length, logPath);
 			if (expected.Any(line => line.Machines == null))
 				throw new InvalidOperationException("Line names match the database, but LCU data was unavailable; machine and module names were not fully verified.");
-			if (!inspectUnits && !inspectParents && !inspectConfirmation && !inspectBackupFailure && optionSnapshots == null)
+			if (!inspectVersions && !inspectVersionFailure && !inspectUnits && !inspectParents && !inspectConfirmation && !inspectBackupFailure && !inspectBackupCancel && !inspectFolder && !inspectRefreshFailure && !inspectTransfer && optionSnapshots == null)
 			{
 				Compare(tree, expected);
+				DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+				while (DateTime.UtcNow < deadline
+					&& RequiredElement(window, "OperationStatus").Name is not ("待機中" or "Ready"))
+					Thread.Sleep(100);
+				string status = RequiredElement(window, "OperationStatus").Name;
+				if (status is not ("待機中" or "Ready"))
+					throw new InvalidOperationException($"Unexpected operation status after line information load: {status}");
 				Console.WriteLine($"PASS: {expected.Length} lines, {expected.Sum(line => line.Machines!.Length)} machines, "
-					+ $"{expected.Sum(line => line.Machines!.Sum(machine => machine.Modules.Length))} modules match the database and LCU.");
+					+ $"{expected.Sum(line => line.Machines!.Sum(machine => machine.Modules.Length))} modules match the database and LCU; status is {status}.");
 			}
-			if (inspectModules || inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || optionSnapshots != null)
+			if (inspectModules || inspectVersions || inspectVersionFailure || inspectUnits || inspectParents || inspectConfirmation || inspectBackupFailure || inspectBackupCancel || inspectFolder || inspectRefreshFailure || inspectTransfer || optionSnapshots != null || inspectUnsupportedMachine)
 			{
 				window.SetForeground();
 				window.Focus();
 				Thread.Sleep(1500);
-				if (optionSnapshots != null)
-					InspectOptionModules(window, tree, expected, logPath, process, optionSnapshots);
+				if (inspectRefreshFailure)
+					InspectRefreshFailure(window, tree, expected, application, automation, process, logPath, temp!, inspectRefreshException);
+				else if (inspectFolder)
+					InspectUpdateFolder(window, tree, expected, automation, process, logPath, temp!);
+				else if (inspectVersions)
+					InspectModuleVersions(window, tree, expected, process, logPath, inf);
+				else if (inspectVersionFailure)
+					InspectModuleVersionFailure(window, tree, expected, process, logPath, temp!, inspectVersionFallback);
+				else if (optionSnapshots != null)
+				{
+					InspectOptionModules(window, tree, expected, logPath, process, optionSnapshots,
+						verifySelectionLinks: virtualInspectionId == null);
+					if (virtualOptionsFolder != null)
+					{
+						string fault = Path.Combine(temp!, "fault.json");
+						if (!File.Exists(fault + ".ready") || !File.Exists(fault + ".events")
+							|| File.ReadAllLines(fault + ".events").Length != 4)
+							throw new InvalidOperationException("The virtual installed INF was not applied to all four modules.");
+						VerifyVirtualOptionRows(optionSnapshots, ignoreUnit, ignoreVersion, virtualInspectionId);
+					}
+				}
+				else if (inspectUnsupportedMachine)
+					VerifyUnsupportedMachineDisplay(tree, expected, Path.Combine(temp!, "fault.json"));
+				else if (inspectLiveVirtual)
+					InspectVirtualLiveTransfer(window, tree, expected, application, automation, logPath, process, temp!,
+						inspectVirtualInfMismatch, inspectVirtualCancel, inspectVirtualProgress,
+						inspectVirtualPathChange, inspectVirtualFileMismatch, inspectVirtualPathMismatch);
+				else if (inspectTransfer)
+					InspectLiveTransfer(window, tree, expected, logPath, process, inspectLiveMismatch ? temp : null);
 				else if (inspectConfirmation)
 					InspectConfirmation(window, tree, expected, logPath, process, Path.Combine(temp!, "backup"));
-				else if (inspectBackupFailure)
+				else if (inspectBackupFailure || inspectBackupCancel)
 					InspectConfirmation(window, tree, expected, logPath, process, Path.Combine(temp!, "backup"),
-						Path.Combine(temp!, "fault.json"));
+						Path.Combine(temp!, "fault.json"), inspectBackupCancel, inspectBackupFailureSecond, inspectBackupFolderFailure);
 				else if (inspectParents)
 					InspectParents(window, tree, expected, logPath, process);
 				else if (inspectUnits)
@@ -132,12 +363,279 @@ internal static class ActualTreeInspection
 		}
 	}
 
-	public static int RunOptions(string executable, string launchSettings, string logPath)
+	private static void InspectLineFailure(AutomationElement window, Process process, string logPath)
 	{
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		AutomationElement? error;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("The application exited before reporting the line-information failure.");
+			error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (error is { IsOffscreen: false })
+				break;
+			Thread.Sleep(250);
+		} while (DateTime.UtcNow < deadline);
+		if (error is not { IsOffscreen: false })
+			throw new TimeoutException($"The line-information error dialog did not appear in window '{window.Name}' (dialog element found: {error != null}).");
+		if (error.Name != "ErrorCode=0x0E000034")
+			throw new InvalidOperationException($"Unexpected startup error: {error.Name}");
+		string detail = RequiredElement(window, "MessageDialogDetail").Name;
+		if (detail is not ("ライン情報が取得できません" or "Unable to get line information."))
+			throw new InvalidOperationException($"Unexpected line-information explanation: {detail}");
+		string log = ReadLog(logPath);
+		if (!log.Contains("[ERROR] NeximDB LCU list=", StringComparison.Ordinal)
+			|| log.Contains("LoadLineInfo End", StringComparison.Ordinal))
+			throw new InvalidOperationException("The database failure was not logged or was treated as a successful load.");
+		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(15);
+		while (DateTime.UtcNow < deadline
+			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
+			Thread.Sleep(100);
+		if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
+			throw new TimeoutException("The startup error dialog did not close.");
+		if (RequiredElement(window, "TargetTree").AsTree().Items.Length != 0
+			|| RequiredElement(window, "StartTransferButton").IsEnabled)
+			throw new InvalidOperationException("A target or enabled transfer button remained after the startup failure.");
+		Console.WriteLine("PASS: GUI-001 database failure shows an error, logs the cause, and prevents transfer.");
+	}
+
+	private static void InspectRefreshFailure(AutomationElement window, Tree tree, Line[] lines,
+		FlaUI.Core.Application application, UIA3Automation automation, Process process, string logPath, string temp,
+		bool injectException)
+	{
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LCU machine information is unavailable.");
+		foreach (TreeItem item in tree.Items)
+			SetTreeSelection(tree, item, false);
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		SetTreeSelection(tree, lineItem, true);
+		Expand(lineItem);
+		if (WaitForItems(lineItem, machines.Length).Length != machines.Length)
+			throw new InvalidOperationException("The initial line tree was not loaded.");
+		if (!RequiredElement(window, "StartTransferButton").IsEnabled)
+			throw new InvalidOperationException("The test line was not selectable before refresh.");
+
+		string faultPath = Path.Combine(temp, "fault.json");
+		if (!File.Exists(faultPath + ".ready"))
+			throw new InvalidOperationException("The fault-injection build is not enabled.");
+		File.WriteAllText(faultPath + ".line", injectException ? "line-info-invalid-xml" : "line-info-failure");
+		string before = ReadLog(logPath);
+		InvokeLineRefresh(tree, lineItem, application, automation, process);
+
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		AutomationElement? error = null;
+		while (DateTime.UtcNow < deadline)
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("The application exited during line refresh.");
+			error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (error is { IsOffscreen: false }) break;
+			Thread.Sleep(100);
+		}
+		if (error is not { IsOffscreen: false } || !File.Exists(faultPath + ".line.applied"))
+			throw new TimeoutException("The injected refresh failure was not displayed.");
+		string text = error.Name;
+		string detail = RequiredElement(window, "MessageDialogDetail").Name;
+		if (!(text.Contains("LINE-1", StringComparison.Ordinal)
+			&& (detail.Contains("ライン情報", StringComparison.Ordinal) || detail.Contains("line information", StringComparison.OrdinalIgnoreCase))))
+			throw new InvalidOperationException($"Unexpected refresh failure message: {text}; {detail}");
+		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(30);
+		while (DateTime.UtcNow < deadline && !ReadLog(logPath)[before.Length..].Contains("[ERROR] LINE-1:", StringComparison.Ordinal))
+			Thread.Sleep(100);
+		if (!ReadLog(logPath)[before.Length..].Contains("[ERROR] LINE-1:", StringComparison.Ordinal))
+			throw new InvalidOperationException("Line refresh failure was not logged.");
+		deadline = DateTime.UtcNow.AddSeconds(30);
+		while (DateTime.UtcNow < deadline &&
+			window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+			Thread.Sleep(100);
+		if (window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+		{
+			AutomationElement? blocking = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			throw new TimeoutException($"The refresh dialog did not close; visible message: {blocking?.Name ?? "(none)"}.");
+		}
+		lineItem = FindUnique(tree.Items, line.Name, "line after failed refresh");
+		if (FindTreeCheckBox(lineItem, line.Name).IsChecked != false || lineItem.Items.Length != 0
+			|| RequiredElement(window, "StartTransferButton").IsEnabled)
+			throw new InvalidOperationException("The stale line remained selected after its refresh failed.");
+		SetTreeSelection(tree, lineItem, true);
+		if (lineItem.Items.Length != 0 || RequiredElement(window, "StartTransferButton").IsEnabled)
+			throw new InvalidOperationException("The failed line can be selected as a transfer target.");
+		InvokeLineRefresh(tree, lineItem, application, automation, process);
+		deadline = DateTime.UtcNow.AddSeconds(90);
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("The application exited during line recovery.");
+			lineItem = FindUnique(tree.Items, line.Name, "line during recovery");
+			if (lineItem.Items.Length == machines.Length &&
+				window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) is { IsEnabled: true })
+				break;
+			Thread.Sleep(100);
+		} while (DateTime.UtcNow < deadline);
+		if (lineItem.Items.Length != machines.Length ||
+			window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) is not { IsEnabled: true })
+			throw new TimeoutException("The line did not recover after a successful refresh.");
+		Console.WriteLine("PASS: GUI-001 refresh failure is displayed, logged and removes the stale line from selection; a later refresh recovers it.");
+	}
+
+	private static void InvokeLineRefresh(Tree tree, TreeItem lineItem, FlaUI.Core.Application application,
+		UIA3Automation automation, Process process) =>
+		InvokeTreeRefresh(tree, lineItem, application, automation, process, "RefreshLineInformation");
+
+	private static void InvokeTreeRefresh(Tree tree, TreeItem lineItem, FlaUI.Core.Application application,
+		UIA3Automation automation, Process process, string automationId)
+	{
+		AutomationElement label = RequiredElement(lineItem, "TargetTreeItemLabel");
+		if (lineItem.Patterns.ScrollItem.IsSupported)
+			lineItem.Patterns.ScrollItem.Pattern.ScrollIntoView();
+		var point = label.GetClickablePoint();
+		AutomationElement hit = automation.FromPoint(point);
+		if (label.IsOffscreen || !tree.BoundingRectangle.Contains(point)
+			|| hit.Properties.ProcessId.Value != process.Id)
+			throw new InvalidOperationException("The line label cannot safely receive a context click.");
+		label.RightClick();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+		AutomationElement? menuItem = null;
+		while (DateTime.UtcNow < deadline && menuItem == null)
+		{
+			menuItem = application.GetAllTopLevelWindows(automation)
+				.Select(top => top.FindFirstDescendant(c => c.ByAutomationId(automationId)))
+				.FirstOrDefault(item => item is { IsOffscreen: false });
+			if (menuItem == null) Thread.Sleep(100);
+		}
+		if (menuItem == null)
+			throw new TimeoutException($"The {automationId} context menu did not appear.");
+		menuItem.Patterns.Invoke.Pattern.Invoke();
+	}
+
+	private static void InspectUpdateFolder(AutomationElement window, Tree tree, Line[] lines,
+		UIA3Automation automation, Process process, string logPath, string temp)
+	{
+		string folder = Path.Combine(temp, "update-folder");
+		Directory.CreateDirectory(folder);
+		File.WriteAllText(Path.Combine(folder, "primary.bin"), "primary.bin");
+		File.WriteAllText(Path.Combine(folder, "fuser.bin"), "fuser.bin");
+		File.WriteAllText(Path.Combine(folder, "UpdateCommon.inf"),
+			"[Palette]\r\nAttribute=0\r\nVersion=2.1\r\nPath=\\primary.bin\r\nFuserPath=\\fuser.bin\r\n"
+			+ "[Palette_FPGA]\r\nAttribute=0\r\nVersion=3.1\r\nPath=\\missing.bin\r\n");
+		AutomationElement menu = RequiredElement(window, "FileMenu");
+		menu.Patterns.ExpandCollapse.Pattern.Expand();
+		RequiredElement(window, "ReadUpdateDataMenuItem").AsMenuItem().Invoke();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+		AutomationElement? dialog = null;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("Application exited while opening the update folder dialog.");
+			AutomationElement[] windows = window.AsWindow().ModalWindows
+				.Where(item => item.Properties.ProcessId.ValueOrDefault == process.Id
+					&& item.Properties.ClassName.ValueOrDefault == "#32770"
+					&& !item.Properties.IsOffscreen.ValueOrDefault)
+				.ToArray();
+			if (windows.Length == 1)
+				dialog = windows[0];
+			if (dialog != null)
+				break;
+			Thread.Sleep(100);
+		} while (DateTime.UtcNow < deadline);
+		if (dialog == null)
+		{
+			var windows = automation.GetDesktop().FindAllChildren(c => c.ByControlType(ControlType.Window))
+				.Where(item => item.Properties.ProcessId.ValueOrDefault == process.Id
+					&& !item.Properties.IsOffscreen.ValueOrDefault)
+				.Select(item => $"{item.Name} [{item.Properties.ClassName.ValueOrDefault}]");
+			throw new TimeoutException($"The update folder dialog did not appear; application windows: {string.Join(", ", windows)}.");
+		}
+		AutomationElement input = dialog.FindFirstDescendant(c => c.ByAutomationId("1152"))
+			?? throw new InvalidOperationException("The folder dialog does not expose its filename input. Dialog: "
+				+ $"{dialog.Properties.Name.ValueOrDefault} [{dialog.Properties.ClassName.ValueOrDefault}]; children: "
+				+ string.Join(", ", dialog.FindAllChildren().Select(item =>
+					$"{item.Properties.Name.ValueOrDefault} [{item.Properties.AutomationId.ValueOrDefault}, {item.Properties.ClassName.ValueOrDefault}]")));
+		if (!input.Patterns.Value.IsSupported)
+			throw new InvalidOperationException("The folder dialog filename input is not editable.");
+		input.Focus();
+		input.Patterns.Value.Pattern.SetValue(folder);
+		Keyboard.Press(FlaUI.Core.WindowsAPI.VirtualKeyShort.RETURN);
+		Thread.Sleep(1500);
+		if (!ReadLog(logPath).Contains("FileOpenCommand=", StringComparison.Ordinal))
+		{
+			AutomationElement? picker = window.AsWindow().ModalWindows
+				.FirstOrDefault(item => item.Properties.ProcessId.ValueOrDefault == process.Id
+					&& item.Properties.ClassName.ValueOrDefault == "#32770");
+			if (picker != null)
+			{
+				AutomationElement accept = picker.FindFirstDescendant(c => c.ByAutomationId("1"))
+					?? throw new InvalidOperationException("The folder dialog does not expose its accept button.");
+				accept.AsButton().Invoke();
+			}
+		}
+		deadline = DateTime.UtcNow.AddSeconds(30);
+		while (DateTime.UtcNow < deadline)
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("Application exited while loading update data.");
+			if (RequiredElement(window, "UpdateDataFolderStatus").Name == folder
+				&& ReadLog(logPath).Contains($"Load BackupData={folder}", StringComparison.Ordinal))
+				break;
+			Thread.Sleep(100);
+		}
+		if (RequiredElement(window, "UpdateDataFolderStatus").Name != folder)
+			throw new TimeoutException($"The selected update folder did not appear in the status bar: {RequiredElement(window, "UpdateDataFolderStatus").Name}.");
+		string log = ReadLog(logPath);
+		string warning = $"[WARNING] Update file not found (update data UpdateCommon.inf): {folder}\\missing.bin";
+		if (!log.Contains($"Load BackupData={folder}", StringComparison.Ordinal)
+			|| !log.Contains(warning, StringComparison.Ordinal))
+			throw new InvalidOperationException("Folder load or missing-file warning was not logged.");
+		AutomationElement executionLog = RequiredElement(window, "ExecutionLog");
+		if (!executionLog.FindAllDescendants().Any(item =>
+			(item.Properties.Name.ValueOrDefault ?? "").Contains(warning, StringComparison.Ordinal)))
+			throw new InvalidOperationException("The missing-file warning was not found in the GUI execution log.");
+		AutomationElement grid = WaitForElement(window, "VersionList", logPath, process);
+		if (!grid.Patterns.Grid.IsSupported || grid.Patterns.Grid.Pattern.RowCount.Value != 2)
+			throw new InvalidOperationException("Update version list does not contain the two fixture units.");
+		var rows = grid.FindAllDescendants(c => c.ByControlType(ControlType.DataItem))
+			.Select(row => row.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+				.Select(item => item.Name).ToArray()).ToArray();
+		foreach ((string unit, string version) in new[] { ("Palette", "2.1"), ("Palette_FPGA", "3.1") })
+			if (!rows.Any(row => row.Contains(unit, StringComparer.Ordinal) && row.Contains(version, StringComparer.Ordinal)))
+				throw new InvalidOperationException($"Update version list does not show {unit} with version {version}.");
+
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LINE-1 machine information is unavailable.");
+		Machine machine = machines.Single(item => item.Name == "Machine_1");
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(WaitForItems(lineItem, machines.Length), machine.Name, "machine");
+		Expand(machineItem);
+		TreeItem module = FindUnique(WaitForItems(machineItem, machine.Modules.Length), "1-L", "module");
+		ClickLabel(tree, module);
+		AutomationElement unitGrid = WaitForElement(window, "ModuleUnitGrid", logPath, process, module.Name);
+		VerifyInformationRead(logPath, 1);
+		AutomationElement host = RequiredElement(window, "ModuleGroupHost");
+		UnitSnapshot snapshot = ReadUnitSnapshot(unitGrid, host);
+		var valid = snapshot.Rows.Single(row => row.Key.Unit == "Palette");
+		var missing = snapshot.Rows.Single(row => row.Key.Unit == "Palette_FPGA");
+		if (!valid.Value || missing.Value || snapshot.Units.ContainsKey(missing.Key))
+			throw new InvalidOperationException("Expected Palette selectable and missing-file Palette_FPGA unselectable.");
+		SetChecked(unitGrid, RequiredElement(unitGrid, "UnitSelectAll").AsCheckBox(), true);
+		UnitSnapshot selected = ReadUnitSnapshot(unitGrid, host);
+		if (selected.Units[valid.Key] != true || selected.Units.ContainsKey(missing.Key))
+			throw new InvalidOperationException("Selecting ALL did not select only eligible update units.");
+		Console.WriteLine("PASS: GUI-002 folder selection, version display, missing-file warning, and unselectable missing-file unit.");
+	}
+
+	public static int RunOptions(string executable, string launchSettings, string logPath, bool virtualFixture = false,
+		string? virtualInspectionId = null)
+	{
+		if (virtualInspectionId != null && (!virtualFixture || virtualInspectionId is not ("GUI-030" or "GUI-031" or "GUI-033")))
+			throw new ArgumentException("Unsupported individual virtual inspection ID.", nameof(virtualInspectionId));
 		string fullPath = Path.GetFullPath(logPath);
 		string directory = Path.GetDirectoryName(fullPath)!;
 		string stem = Path.GetFileNameWithoutExtension(fullPath);
 		string extension = Path.GetExtension(fullPath);
+		string? virtualFolder = virtualFixture ? CreateVirtualOptionsFixture(directory) : null;
 		var results = new Dictionary<(bool Unit, bool Version), Dictionary<string, UnitSnapshot>>();
 		var paths = new Dictionary<(bool Unit, bool Version), string>();
 		foreach (bool unit in new[] { false, true })
@@ -153,10 +651,132 @@ internal static class ActualTreeInspection
 			Console.WriteLine($"Testing ignore_unit={pair.Key.Unit}, ignore_version={pair.Key.Version}.");
 			var snapshots = new Dictionary<string, UnitSnapshot>(StringComparer.Ordinal);
 			Run(executable, launchSettings, pair.Value, optionSnapshots: snapshots,
-				ignoreUnit: pair.Key.Unit, ignoreVersion: pair.Key.Version);
+				ignoreUnit: pair.Key.Unit, ignoreVersion: pair.Key.Version, virtualOptionsFolder: virtualFolder,
+				virtualInspectionId: virtualInspectionId);
 			results.Add(pair.Key, snapshots);
 		}
-		return CompareOptions(results, paths) ? 0 : 3;
+		return virtualInspectionId != null || CompareOptions(results, paths) ? 0 : 3;
+	}
+
+	private static string CreateVirtualOptionsFixture(string directory)
+	{
+		string root = Path.Combine(directory, "options-fixture");
+		if (Directory.Exists(root))
+			throw new IOException("The virtual options fixture already exists.");
+		string peripheral = Path.Combine(root, "Fuji", "System3", "Program", "Peripheral");
+		Directory.CreateDirectory(peripheral);
+		string[] names = ["same", "different", "unregistered", "ungrouped", "blocked", "missing"];
+		foreach (string name in names.Where(name => name != "missing"))
+			File.WriteAllText(Path.Combine(peripheral, name + ".bin"), name + ".bin", Encoding.ASCII);
+		string coplaDirectory = Path.Combine(peripheral, "Copla");
+		Directory.CreateDirectory(coplaDirectory);
+		File.WriteAllText(Path.Combine(coplaDirectory, "copla_app.bin"), "copla_app.bin", Encoding.ASCII);
+		string trayPlcDirectory = Path.Combine(peripheral, "TrayPLC", "PRG");
+		Directory.CreateDirectory(trayPlcDirectory);
+		File.WriteAllText(Path.Combine(trayPlcDirectory, "trayplc.bin"), "trayplc.bin", Encoding.ASCII);
+		string prefix = "/Fuji/System3/Program/Peripheral/";
+		string[] units = ["Same", "Different", "Unregistered", "Ungrouped", "Blocked", "Missing"];
+		string Section(string unit, string version, string attribute) =>
+			$"[Option{unit}]\nVersion={version}\nAttribute={attribute}\nPath={prefix}{unit.ToLowerInvariant()}.bin\n";
+		File.WriteAllText(Path.Combine(peripheral, "UpdateCommon.inf"),
+			string.Concat(units.Select(unit => Section(unit, "2", "0")))
+			+ $"[TrayPLC]\nVersion=2\nAttribute=0\nPath={prefix}TrayPLC/PRG/trayplc.bin\n"
+			+ $"[Copla_App]\nVersion=2\nAttribute=0\nPath={prefix}Copla/copla_app.bin\n");
+		File.WriteAllText(Path.Combine(root, "installed.inf"),
+			Section("Same", "2", "0") + Section("Different", "1", "0")
+			+ Section("Ungrouped", "1", "0") + Section("Blocked", "1", "2") + Section("Missing", "1", "0")
+			+ $"[TrayPLC]\nVersion=1\nAttribute=0\nPath={prefix}TrayPLC/PRG/trayplc.bin\n"
+			+ $"[Copla_App]\nVersion=1\nAttribute=0\nPath={prefix}Copla/copla_app.bin\n");
+		var config = new
+		{
+			units = units.Where(unit => unit != "Ungrouped").Select(unit => new
+			{
+				name = new Dictionary<string, string> { ["*"] = "Virtual-" + unit },
+				components = new[] { "Option" + unit }, mode = "File", files = Array.Empty<string>()
+			}).ToArray()
+		};
+		File.WriteAllText(Path.Combine(root, "groups.json"), JsonSerializer.Serialize(config));
+		return root;
+	}
+
+	private static void VerifyVirtualOptionRows(Dictionary<string, UnitSnapshot> snapshots, bool ignoreUnit, bool ignoreVersion,
+		string? inspectionId)
+	{
+		foreach ((string module, UnitSnapshot snapshot) in snapshots)
+		{
+			void Check(string group, string unit, bool? selectable)
+			{
+				bool exists = snapshot.Rows.TryGetValue((group, "Option" + unit), out bool actual);
+				if (exists != selectable.HasValue || (exists && actual != selectable))
+					throw new InvalidOperationException($"{module}: Option{unit} expected {(selectable?.ToString() ?? "absent")}, found {(exists ? actual.ToString() : "absent")}.");
+			}
+			if (inspectionId == null)
+			{
+				Check("Virtual-Same", "Same", ignoreVersion ? true : null);
+				Check("Virtual-Different", "Different", true);
+				Check("Unknown", "Ungrouped", ignoreUnit);
+				Check("Virtual-Blocked", "Blocked", false);
+				Check("Virtual-Missing", "Missing", false);
+			}
+			if (inspectionId is null or "GUI-031")
+			{
+				Check("Virtual-Unregistered", "Unregistered", ignoreUnit);
+				var uninstalledKey = ("Virtual-Unregistered", "OptionUnregistered");
+				if (!snapshot.PreviousVersions.TryGetValue(uninstalledKey, out string? previousVersion)
+					|| previousVersion != "未インストール")
+					throw new InvalidOperationException(
+						$"{module}: OptionUnregistered previous version must be 未インストール.");
+			}
+			if (inspectionId is null or "GUI-030")
+			{
+				var unsupported = snapshot.Rows.Where(row => row.Key.Unit == "Copla_App").ToArray();
+				if (unsupported.Length != 1 || unsupported[0].Value)
+					throw new InvalidOperationException($"{module}: Copla_App must be visible and unselectable.");
+				if (!snapshot.Statuses.TryGetValue(unsupported[0].Key, out string? status) || status != "未サポート")
+					throw new InvalidOperationException($"{module}: Copla_App status must be 未サポート.");
+			}
+			if (inspectionId is null or "GUI-033")
+			{
+				var trayPlc = snapshot.Rows.Where(row => row.Key.Unit == "TrayPLC").ToArray();
+				if (trayPlc.Length != 1 || trayPlc[0].Value)
+					throw new InvalidOperationException($"{module}: TrayPLC must be visible and unselectable.");
+				if (!snapshot.Statuses.TryGetValue(trayPlc[0].Key, out string? trayPlcStatus)
+					|| trayPlcStatus != "未サポート")
+					throw new InvalidOperationException($"{module}: TrayPLC status must be 未サポート.");
+			}
+		}
+		if (ignoreUnit && (inspectionId is null or "GUI-031"))
+			Console.WriteLine("PASS: GUI-031 uninstalled display and ignore_unit selection behavior.");
+		if (inspectionId is null or "GUI-033")
+			Console.WriteLine("PASS: GUI-033 TrayPLC is visible, unselectable, and marked 未サポート.");
+	}
+
+	private static void VerifyUnsupportedMachineDisplay(Tree tree, Line[] lines, string faultPath)
+	{
+		if (!File.Exists(faultPath + ".ready") || !File.Exists(faultPath + ".line.applied"))
+			throw new InvalidOperationException("The unsupported-machine line-info fixture was not applied.");
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine machine = line.Machines?.Single(item => item.Name == "Machine_1")
+			?? throw new InvalidOperationException("LINE-1 / Machine_1 is unavailable.");
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(
+			WaitForItems(lineItem, line.Machines!.Length),
+			machine.Name,
+			"machine");
+		AutomationElement status = machineItem.FindFirstDescendant(
+			condition => condition.ByAutomationId("TreeItemStatus"))
+			?? throw new InvalidOperationException("The unsupported-machine status icon is not exposed to UI Automation.");
+		if (status.IsOffscreen || status.Name != "未サポート")
+			throw new InvalidOperationException($"Unexpected unsupported-machine status: {status.Name}.");
+
+		CheckBox checkBox = FindTreeCheckBox(machineItem, machine.Name);
+		if (checkBox.IsChecked != false)
+			throw new InvalidOperationException("The unsupported machine was selected on initial display.");
+		SetChecked(tree, checkBox, true);
+		if (checkBox.IsChecked != false)
+			throw new InvalidOperationException("The unsupported machine could be selected.");
+		Console.WriteLine("PASS: GUI-032 unsupported machine is visible, marked 未サポート, and unselectable.");
 	}
 
 	private static void CheckSafeToStart()
@@ -239,13 +859,13 @@ internal static class ActualTreeInspection
 			catch (HttpRequestException error)
 			{
 				Console.Error.WriteLine($"LCU information could not be retrieved for line {target.Line}: {error.Message}");
-				lines.Add(new(target.Line, null));
+				lines.Add(new(target.Line, null, target.Host));
 				continue;
 			}
 			catch (TaskCanceledException)
 			{
 				Console.Error.WriteLine($"LCU information timed out for line {target.Line}.");
-				lines.Add(new(target.Line, null));
+				lines.Add(new(target.Line, null, target.Host));
 				continue;
 			}
 			XElement root = XDocument.Parse(xml).Root
@@ -261,7 +881,7 @@ internal static class ActualTreeInspection
 						.SelectMany(item => (item.Element("modules")
 							?? throw new InvalidDataException("Base modules are missing.")).Elements("module"))
 						.Select(module => Required(module, "dispModule"))
-						.ToArray())).ToArray()));
+						.ToArray())).ToArray(), target.Host));
 		}
 		return lines.ToArray();
 	}
@@ -416,6 +1036,169 @@ internal static class ActualTreeInspection
 		Console.WriteLine("PASS: module ALL select/deselect, partial selection (3/4), and tree synchronization verified.");
 	}
 
+	private static void InspectModuleVersions(AutomationElement window, Tree tree, Line[] lines, Process process,
+		string logPath, string updateInf)
+	{
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LINE-1 machine information is unavailable.");
+		Machine machine = machines.Single(item => item.Name == "Machine_1");
+		string[] modules = ["1-L", "2-L", "3-L", "4-L"];
+		if (!machine.Modules.ToHashSet(StringComparer.Ordinal).SetEquals(modules))
+			throw new InvalidOperationException("Machine_1 modules do not match the approved fixture.");
+		Dictionary<string, string> updates = ReadInfVersions(updateInf);
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(WaitForItems(lineItem, machines.Length), machine.Name, "machine");
+		Expand(machineItem);
+		for (int index = 0; index < modules.Length; index++)
+		{
+			string name = modules[index];
+			string snapshotInf = Path.Combine(Path.GetDirectoryName(logPath)!, $"original-192.168.50.{11 + index}-Fuji",
+				"System3", "Program", "Peripheral", "UpdateCommon.inf");
+			Dictionary<string, string> installed = ReadInfVersions(snapshotInf);
+			TreeItem module = FindUnique(WaitForItems(machineItem, modules.Length), name, "module");
+			ClickLabel(tree, module);
+			AutomationElement grid = WaitForElement(window, "ModuleUnitGrid", logPath, process, name);
+			VerifyInformationRead(logPath, index + 1);
+			var displayed = new Dictionary<(string Group, string Unit), (string Previous, string Update)>();
+			int installedCount = 0;
+			bool scrollable = grid.Patterns.Scroll.IsSupported && grid.Patterns.Scroll.Pattern.VerticallyScrollable.Value;
+			foreach (int percent in scrollable ? Enumerable.Range(0, 21).Select(value => value * 5) : [0])
+			{
+				if (scrollable)
+					grid.Patterns.Scroll.Pattern.SetScrollPercent(-1, percent);
+				Thread.Sleep(100);
+				foreach (AutomationElement row in grid.FindAllDescendants(c => c.ByAutomationId("UnitRow")))
+				{
+					if (!updates.TryGetValue(row.Name, out string? update))
+						throw new InvalidOperationException($"{name}: displayed unit {row.Name} is absent from update INF.");
+					string actualPrevious = RequiredElement(row, "UnitPreviousVersion").Name;
+					string actualUpdate = RequiredElement(row, "UnitUpdateVersion").Name;
+					bool isInstalled = installed.TryGetValue(row.Name, out string? previous);
+					bool previousMatches = isInstalled
+						? actualPrevious == (string.IsNullOrEmpty(previous) ? "N/A" : previous)
+						: actualPrevious is "未インストール" or "Not installed";
+					if (!previousMatches || actualUpdate != update)
+						throw new InvalidOperationException($"{name}/{row.Name}: displayed versions do not match the saved INF files.");
+					var key = (row.HelpText, row.Name);
+					if (isInstalled && !displayed.ContainsKey(key))
+						installedCount++;
+					AddConsistent(displayed, key, (actualPrevious, actualUpdate));
+				}
+			}
+			if (installedCount == 0)
+				throw new InvalidOperationException($"{name}: no installed unit versions were available for independent comparison.");
+			CheckCount(displayed.Count, grid.Patterns.Grid.Pattern.RowCount.Value, $"{name} version rows");
+			ScrollGridToTop(grid);
+			Console.WriteLine($"PASS: {name}: {displayed.Count} displayed unit versions ({installedCount} installed) match the device snapshot and update INF.");
+		}
+	}
+
+	private static Dictionary<string, string> ReadInfVersions(string path)
+	{
+		Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+		var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+		var versionKeys = new HashSet<string>(StringComparer.Ordinal);
+		string? section = null;
+		foreach (string raw in File.ReadLines(path, Encoding.GetEncoding(932)))
+		{
+			string line = raw.Trim();
+			if (line.StartsWith('[') && line.EndsWith(']'))
+			{
+				section = line[1..^1];
+				if (!versions.TryAdd(section, ""))
+					throw new InvalidDataException($"Duplicate INF section in {path}: {section}");
+			}
+			else if (section != null && line.StartsWith("Version=", StringComparison.OrdinalIgnoreCase))
+			{
+				if (!versionKeys.Add(section))
+					throw new InvalidDataException($"Duplicate version in {path}: {section}");
+				versions[section] = line["Version=".Length..].Trim();
+			}
+		}
+		if (versions.Count == 0)
+			throw new InvalidDataException($"No INF sections found: {path}");
+		return versions;
+	}
+
+	private static void InspectModuleVersionFailure(AutomationElement window, Tree tree, Line[] lines,
+		Process process, string logPath, string temp, bool inspectFallback)
+	{
+		string fault = Path.Combine(temp, "fault.json");
+		if (!File.Exists(fault + ".ready"))
+			throw new InvalidOperationException("The fault-injection test build is not enabled.");
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LINE-1 machine information is unavailable.");
+		Machine machine = machines.Single(item => item.Name == "Machine_1");
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(WaitForItems(lineItem, machines.Length), machine.Name, "machine");
+		Expand(machineItem);
+		TreeItem module = FindUnique(WaitForItems(machineItem, machine.Modules.Length), "1-L", "module");
+		File.WriteAllText(fault, """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
+		ClickLabel(tree, module);
+		if (inspectFallback)
+		{
+			AutomationElement grid = WaitForElement(window, "ModuleUnitGrid", logPath, process, module.Name);
+			if (!File.Exists(fault + ".applied"))
+				throw new InvalidOperationException("The expected INF download failure was not applied.");
+			var rows = new HashSet<(string Group, string Unit)>();
+			bool scrollable = grid.Patterns.Scroll.IsSupported && grid.Patterns.Scroll.Pattern.VerticallyScrollable.Value;
+			foreach (int percent in scrollable ? Enumerable.Range(0, 21).Select(value => value * 5) : [0])
+			{
+				if (scrollable)
+					grid.Patterns.Scroll.Pattern.SetScrollPercent(-1, percent);
+				Thread.Sleep(100);
+				foreach (AutomationElement row in grid.FindAllDescendants(c => c.ByAutomationId("UnitRow")))
+				{
+					if (RequiredElement(row, "UnitPreviousVersion").Name != "Undefined")
+						throw new InvalidOperationException($"Fallback version for {row.Name} was not displayed as Undefined.");
+					rows.Add((row.HelpText, row.Name));
+				}
+			}
+			if (rows.Count == 0)
+				throw new InvalidOperationException("No fallback unit versions were displayed.");
+			CheckCount(rows.Count, grid.Patterns.Grid.Pattern.RowCount.Value, "fallback version rows");
+			string fallbackLog = ReadLog(logPath);
+			if (fallbackLog.Split('\n').Any(entry => entry.StartsWith("[FTP]", StringComparison.Ordinal)
+				&& entry.Contains(" download ", StringComparison.Ordinal)
+				&& entry.Contains("UpdateCommon.inf", StringComparison.OrdinalIgnoreCase)
+				&& entry.TrimEnd().EndsWith(": succeeded", StringComparison.Ordinal)))
+				throw new InvalidOperationException("The failed device INF download was logged as successful.");
+			Console.WriteLine($"PASS: GUI-012 administrator fallback shows Undefined for {rows.Count} rows and is not counted as device retrieval.");
+			return;
+		}
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		AutomationElement? error;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("The application exited during the device INF failure.");
+			error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (error is { IsOffscreen: false })
+				break;
+			Thread.Sleep(250);
+		} while (DateTime.UtcNow < deadline);
+		if (error is not { IsOffscreen: false } || error.Name != "LINE-1:Machine_1:1-L")
+			throw new InvalidOperationException($"Expected an INF failure for 1-L, found: {error?.Name}");
+		if (string.IsNullOrWhiteSpace(RequiredElement(window, "MessageDialogDetail").Name)
+			|| !File.Exists(fault + ".applied"))
+			throw new InvalidOperationException("The expected INF download failure was not applied or explained.");
+		string log = ReadLog(logPath);
+		if (!log.Contains("[ERROR] LINE-1:Machine_1:1-L=", StringComparison.Ordinal)
+			|| log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal))
+			throw new InvalidOperationException("The device INF failure was not logged or transfer was started.");
+		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(15);
+		while (DateTime.UtcNow < deadline
+			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
+			Thread.Sleep(100);
+		if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false }
+			|| window.FindFirstDescendant(c => c.ByAutomationId("ModuleUnitGrid")) is { IsOffscreen: false })
+			throw new InvalidOperationException("The failure dialog did not close or a unit list was presented as successfully loaded.");
+		Console.WriteLine("PASS: GUI-012 user-mode device INF failure is reported and no unit list is presented.");
+	}
+
 	private static void InspectParents(AutomationElement window, Tree tree, Line[] lines, string logPath, Process process)
 	{
 		Line line = lines.Single(item => item.Name == "LINE-1");
@@ -493,8 +1276,445 @@ internal static class ActualTreeInspection
 		Console.WriteLine($"PASS: representative module {module.Name}, {baseline.Units.Count} selectable units.");
 	}
 
+	private static void InspectLiveTransfer(AutomationElement window, Tree tree, Line[] lines, string logPath,
+		Process process, string? mismatchTemp)
+	{
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LCU machine information is unavailable.");
+		Machine machine = machines.Single(item => item.Name == "Machine_1");
+		foreach (TreeItem item in tree.Items)
+			SetTreeSelection(tree, item, false);
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(WaitForItems(lineItem, machines.Length), machine.Name, "machine");
+		Expand(machineItem);
+		TreeItem module = FindUnique(WaitForItems(machineItem, machine.Modules.Length), "1-L", "module");
+		ClickLabel(tree, module);
+		AutomationElement grid = WaitForElement(window, "ModuleUnitGrid", logPath, process, module.Name);
+		VerifyInformationRead(logPath, 1);
+		AutomationElement host = RequiredElement(window, "ModuleGroupHost");
+		UnitSnapshot baseline = ReadUnitSnapshot(grid, host);
+		var wanted = baseline.Units.Keys.Where(key => key.Group == "FM-65").Select(key => key.Unit).ToHashSet(StringComparer.Ordinal);
+		if (!wanted.SetEquals(["Palette", "Palette_FPGA"]))
+			throw new InvalidOperationException("The selected FM-65 units differ from the approved fixture.");
+		SetChecked(grid, RequiredElement(grid, "UnitSelectAll").AsCheckBox(), false);
+		SetChecked(grid, FindGroup(grid, host, "FM-65"), true);
+		var selected = baseline.Units.ToDictionary(entry => entry.Key, entry => entry.Key.Group == "FM-65");
+		VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "live transfer selection");
+		string before = ReadLog(logPath);
+		RequiredElement(window, "StartTransferButton").AsButton().Invoke();
+		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
+		if (!confirmation.Name.Contains("1 Module", StringComparison.Ordinal))
+			throw new InvalidOperationException($"Unexpected transfer confirmation: {confirmation.Name}");
+		string? faultPath = mismatchTemp == null ? null : Path.Combine(mismatchTemp, "fault.json");
+		if (faultPath != null)
+		{
+			if (!File.Exists(faultPath + ".ready"))
+				throw new InvalidOperationException("The fault-injection build is not enabled; transfer was not started.");
+			File.WriteAllText(faultPath, JsonSerializer.Serialize(new
+			{
+				Mode = "download-mismatch",
+				FileName = "PALETTE.rom",
+				LocalRoot = Path.Combine(mismatchTemp!, "MCFiles")
+			}));
+		}
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		DateTime deadline = DateTime.UtcNow.AddMinutes(5);
+		while (DateTime.UtcNow < deadline)
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException($"Application exited during transfer (exit code {process.ExitCode}).");
+			AutomationElement? message = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (message is { IsOffscreen: false })
+			{
+				string detail = RequiredElement(window, "MessageDialogDetail").Name;
+				string log = ReadLog(logPath);
+				if (!log.StartsWith(before, StringComparison.Ordinal))
+					throw new InvalidOperationException("The application log changed unexpectedly.");
+				string added = log[before.Length..];
+				bool expectedMismatch = faultPath != null;
+				if (!message.Name.EndsWith("=2", StringComparison.Ordinal)
+					|| !detail.EndsWith(expectedMismatch ? "=1" : "=0", StringComparison.Ordinal)
+					|| !added.Contains("[BACKUP] LINE-1;Machine_1;1-L=Backup End", StringComparison.Ordinal)
+					|| !added.Contains("[Transfer] LINE-1;Machine_1;1-L=End", StringComparison.Ordinal)
+					|| added.Contains("[ERROR]", StringComparison.Ordinal)
+					|| (expectedMismatch
+						? !File.Exists(faultPath + ".applied") || !added.Contains("=NG:DiffFile Inspection Error", StringComparison.Ordinal)
+						: added.Contains("=NG:", StringComparison.Ordinal)))
+					throw new InvalidOperationException($"Transfer failed or did not complete as expected: {message.Name}; {detail}");
+				Console.WriteLine($"PASS: GUI live transfer completed: {message.Name}; {detail}");
+				return;
+			}
+			Thread.Sleep(250);
+		}
+		throw new TimeoutException("GUI transfer did not complete within five minutes.");
+	}
+
+	private static void InspectVirtualLiveTransfer(AutomationElement window, Tree tree, Line[] lines,
+		FlaUI.Core.Application application, UIA3Automation automation, string logPath, Process process, string temp,
+		bool infMismatch, bool cancelTransfer, bool perFileProgress, bool pathChange, bool fileMismatch, bool pathMismatch)
+	{
+		Line line = lines.Single(item => item.Name == "LINE-1");
+		Machine[] machines = line.Machines ?? throw new InvalidOperationException("LCU machine information is unavailable.");
+		Machine machine = machines.Single(item => item.Name == "Machine_1");
+		foreach (TreeItem item in tree.Items)
+			SetTreeSelection(tree, item, false);
+		TreeItem lineItem = FindUnique(tree.Items, line.Name, "line");
+		Expand(lineItem);
+		TreeItem machineItem = FindUnique(WaitForItems(lineItem, machines.Length), machine.Name, "machine");
+		Expand(machineItem);
+		TreeItem module = FindUnique(WaitForItems(machineItem, machine.Modules.Length), "1-L", "module");
+		ClickLabel(tree, module);
+		AutomationElement grid = WaitForElement(window, "ModuleUnitGrid", logPath, process, module.Name);
+		VerifyInformationRead(logPath, 1);
+		AutomationElement host = RequiredElement(window, "ModuleGroupHost");
+		UnitSnapshot baseline = ReadUnitSnapshot(grid, host);
+		var expectedUnits = new HashSet<(string Group, string Unit)>
+		{
+			(pathMismatch ? "MatrixUntouched" : "Virtual-A", "MatrixA"),
+			("Virtual-B", "MatrixB"), ("Virtual-Unselected", "MatrixUntouched")
+		};
+		if (perFileProgress)
+			expectedUnits.Add(("Virtual-C", "MatrixC"));
+		if (!baseline.Units.Keys.ToHashSet().SetEquals(expectedUnits))
+			throw new InvalidOperationException("The selected module does not match the virtual fixture.");
+		if (perFileProgress)
+		{
+			SetChecked(grid, RequiredElement(grid, "UnitSelectAll").AsCheckBox(), true);
+			SetChecked(grid, FindGroup(grid, host, "Virtual-Unselected"), false);
+		}
+		else
+		{
+			SetChecked(grid, RequiredElement(grid, "UnitSelectAll").AsCheckBox(), false);
+			SetChecked(grid, FindUnit(grid, (pathMismatch ? "MatrixUntouched" : "Virtual-A", "MatrixA")), true);
+			if (!pathMismatch)
+				SetChecked(grid, FindUnit(grid, ("Virtual-B", "MatrixB")), true);
+		}
+		var selected = baseline.Units.ToDictionary(entry => entry.Key,
+			entry => entry.Key.Unit != "MatrixUntouched" && (!pathMismatch || entry.Key.Unit == "MatrixA"));
+		VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "virtual selection");
+
+		string faultPath = Path.Combine(temp, "fault.json");
+		if (!File.Exists(faultPath + ".ready"))
+			throw new InvalidOperationException("The fault-injection build is not enabled; transfer was not started.");
+		string before = ReadLog(logPath);
+		RequiredElement(window, "StartTransferButton").AsButton().Invoke();
+		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
+		if (!confirmation.Name.Contains("1 Module", StringComparison.Ordinal))
+			throw new InvalidOperationException($"Unexpected transfer confirmation: {confirmation.Name}");
+		File.WriteAllText(faultPath, JsonSerializer.Serialize(new
+		{
+			Mode = "download-wait-for-release", FileName = "UpdateCommon.inf"
+		}));
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+		while (!File.Exists(faultPath + ".applied"))
+		{
+			if (process.HasExited || DateTime.UtcNow >= deadline)
+				throw new TimeoutException("Backup did not reach the progress checkpoint.");
+			Thread.Sleep(100);
+		}
+		string[] titles = ["ユニットソフトをバックアップしています・・・", "Backup Unit soft ...", "Backup Unit soft"];
+		if (!window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault && titles.Contains(item.Name, StringComparer.Ordinal))
+			|| !window.FindAllDescendants(c => c.ByControlType(ControlType.ProgressBar))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault)
+			|| RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Backup progress or exit-button state is incorrect.");
+		File.Move(faultPath + ".applied", faultPath + ".backup-applied");
+		WriteDownloadCheckpoint(faultPath, temp, "a.bin", mismatchAfterRelease: fileMismatch);
+		File.WriteAllText(faultPath + ".release", "");
+		WaitForDownloadCheckpoint(faultPath, process, pathMismatch ? "MatrixUntouched" : "Virtual-A");
+		AssertGroupProgress(window, pathMismatch ? "MatrixUntouched" : "Virtual-A",
+			pathMismatch ? 1000 : perFileProgress ? 500 : 750);
+		if (cancelTransfer)
+		{
+			InspectTransferCancellation(window, process, logPath, before);
+			return;
+		}
+		if (fileMismatch)
+		{
+			string checkpointLog = ReadLog(logPath);
+			File.WriteAllText(faultPath + ".release", "");
+			InspectTransferFileMismatch(window, process, logPath, before, checkpointLog, faultPath);
+			return;
+		}
+		File.WriteAllText(faultPath + ".release", "");
+		File.Move(faultPath + ".applied", faultPath + ".group-a-applied");
+		if (!pathMismatch)
+		{
+			WriteDownloadCheckpoint(faultPath, temp, "b.bin");
+			WaitForDownloadCheckpoint(faultPath, process, "Virtual-B");
+			if (perFileProgress)
+				AssertGroupProgress(window, "Virtual-B", 750);
+			else
+				AssertGroupProgress(window, "Virtual-B", 1000);
+			File.WriteAllText(faultPath + ".release", "");
+			File.Move(faultPath + ".applied", faultPath + ".group-b-applied");
+		}
+		if (perFileProgress)
+		{
+			WriteDownloadCheckpoint(faultPath, temp, "c.bin");
+			WaitForDownloadCheckpoint(faultPath, process, "Virtual-C");
+			AssertGroupProgress(window, "Virtual-C", 1000);
+			File.WriteAllText(faultPath + ".release", "");
+		}
+		if (infMismatch)
+			File.WriteAllText(faultPath, JsonSerializer.Serialize(new
+			{
+				Mode = "download-inf-mismatch", FileName = "UpdateCommon.inf",
+				LocalRoot = Path.Combine(temp, "MCFiles"), Section = "MatrixA"
+			}));
+		File.WriteAllText(faultPath + ".release", "");
+
+		deadline = DateTime.UtcNow.AddMinutes(5);
+		while (DateTime.UtcNow < deadline)
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException($"Application exited during transfer (exit code {process.ExitCode}).");
+			AutomationElement? message = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (message is { IsOffscreen: false })
+			{
+				string resultText = message.Name;
+				string detail = RequiredElement(window, "MessageDialogDetail").Name;
+				string log = ReadLog(logPath);
+				if (!log.StartsWith(before, StringComparison.Ordinal))
+					throw new InvalidOperationException("The application log changed unexpectedly.");
+				string added = log[before.Length..];
+				int firstGroup = added.IndexOf(";MatrixA=OK:1->2", StringComparison.Ordinal);
+				int secondGroup = added.IndexOf(";MatrixB=OK:1->2", StringComparison.Ordinal);
+				int thirdGroup = added.IndexOf(";MatrixC=OK:1->2", StringComparison.Ordinal);
+				if (!resultText.EndsWith(pathMismatch ? "=2" : "=3", StringComparison.Ordinal)
+					|| !detail.EndsWith(infMismatch ? "=1" : "=0", StringComparison.Ordinal)
+					|| !added.Contains("[BACKUP] LINE-1;Machine_1;1-L=Backup End", StringComparison.Ordinal)
+					|| !added.Contains("[Transfer] LINE-1;Machine_1;1-L=End", StringComparison.Ordinal)
+					|| firstGroup < 0 || (pathMismatch ? secondGroup >= 0 : secondGroup <= firstGroup)
+					|| (perFileProgress && thirdGroup <= secondGroup)
+					|| (pathMismatch && !added.Contains(@"a-fuser.bin=OK:Inspection Success", StringComparison.Ordinal))
+					|| (pathChange && (!added.Contains("[INFO] MatrixA Path=", StringComparison.Ordinal)
+						|| !added.Contains("FuserPath=", StringComparison.Ordinal)
+						|| added.Contains("a-old.bin", StringComparison.Ordinal)
+						|| added.Contains("a-fuser-old.bin", StringComparison.Ordinal)
+						|| added.Contains("b-old.bin", StringComparison.Ordinal)))
+					|| added.Contains(";MatrixUntouched=OK:", StringComparison.Ordinal)
+					|| (infMismatch
+						? !File.Exists(faultPath + ".applied") || !added.Contains("MatrixA version mismatch:", StringComparison.Ordinal)
+						: added.Contains("[ERROR]", StringComparison.Ordinal) || added.Contains("=NG:", StringComparison.Ordinal)))
+					throw new InvalidOperationException($"Virtual transfer failed or did not complete as expected: {resultText}; {detail}");
+				Button noButton = RequiredElement(window, "MessageDialogNoButton").AsButton();
+				if (!noButton.IsEnabled || noButton.IsOffscreen)
+					throw new InvalidOperationException("The transfer result No button is not available.");
+				noButton.Invoke();
+				deadline = DateTime.UtcNow.AddSeconds(30);
+				while (DateTime.UtcNow < deadline &&
+					window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+				{
+					if (process.HasExited)
+						throw new InvalidOperationException($"Application exited while closing the transfer result (exit code {process.ExitCode}).");
+					Thread.Sleep(100);
+				}
+				if (window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+				{
+					AutomationElement? remaining = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+					throw new TimeoutException($"Transfer result did not close; visible dialog: {remaining is { IsOffscreen: false }}; text: {remaining?.Name}.");
+				}
+				if (!RequiredElement(window, "ExitApplicationButton").IsEnabled)
+					throw new InvalidOperationException("Exit was not re-enabled after transfer.");
+				AssertBackupProgressClosed(window);
+				VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "after virtual transfer");
+				string beforeRefresh = ReadLog(logPath);
+				InvokeTreeRefresh(tree, module, application, automation, process, "RefreshModuleInformation");
+				deadline = DateTime.UtcNow.AddSeconds(90);
+				bool refreshed = false;
+				do
+				{
+					if (process.HasExited)
+						throw new InvalidOperationException("Application exited while refreshing the module.");
+					string currentLog = ReadLog(logPath);
+					if (!currentLog.StartsWith(beforeRefresh, StringComparison.Ordinal))
+						throw new InvalidOperationException("The application log changed unexpectedly during module refresh.");
+					string refreshLog = currentLog[beforeRefresh.Length..];
+					if (refreshLog.Contains("API=GetMCFile completed: 200 OK", StringComparison.Ordinal)
+						&& refreshLog.Contains("UpdateCommon.inf", StringComparison.OrdinalIgnoreCase)
+						&& window.FindFirstDescendant(c => c.ByAutomationId("ModuleUnitGrid")) is { } refreshedGrid)
+					{
+						var versions = new Dictionary<string, (string Previous, string Update)>(StringComparer.Ordinal);
+						foreach (AutomationElement row in refreshedGrid.FindAllDescendants(c => c.ByAutomationId("UnitRow")))
+						{
+							AutomationElement? previous = row.FindFirstDescendant(c => c.ByAutomationId("UnitPreviousVersion"));
+							AutomationElement? update = row.FindFirstDescendant(c => c.ByAutomationId("UnitUpdateVersion"));
+							if (previous != null && update != null)
+								AddConsistent(versions, row.Name, (previous.Name, update.Name));
+						}
+						bool versionsMatch = versions.TryGetValue("MatrixA", out var a) && a == ("2", "2")
+							&& versions.TryGetValue("MatrixB", out var b) && b == (pathMismatch ? ("1", "2") : ("2", "2"))
+							&& versions.TryGetValue("MatrixUntouched", out var untouched) && untouched == ("1", "2")
+							&& versions.Count == (perFileProgress ? 4 : 3);
+						if (perFileProgress)
+							versionsMatch &= versions.TryGetValue("MatrixC", out var c) && c == ("2", "2");
+						if (versionsMatch)
+						{
+							refreshed = true;
+							break;
+						}
+					}
+					Thread.Sleep(100);
+				} while (DateTime.UtcNow < deadline);
+				if (!refreshed)
+					throw new TimeoutException("The refreshed GUI versions did not match the virtual device and update INFs.");
+				Console.WriteLine("PASS: refreshed GUI versions match the transferred and unselected unit versions.");
+				Console.WriteLine($"PASS: virtual backup progress and GUI transfer: {resultText}; {detail}");
+				return;
+			}
+			Thread.Sleep(100);
+		}
+		throw new TimeoutException("GUI virtual transfer did not complete within five minutes.");
+	}
+
+	private static void InspectTransferFileMismatch(
+		AutomationElement window, Process process, string logPath, string before, string checkpointLog, string faultPath)
+	{
+		DateTime deadline = DateTime.UtcNow.AddMinutes(2);
+		AutomationElement? message = null;
+		while (DateTime.UtcNow < deadline)
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException($"Application exited after the file inspection mismatch (exit code {process.ExitCode}).");
+			message = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (message is { IsOffscreen: false })
+				break;
+			Thread.Sleep(100);
+		}
+		if (message is not { IsOffscreen: false })
+			throw new TimeoutException("The transfer failure result did not appear after a file inspection mismatch.");
+
+		string log = ReadLog(logPath);
+		string added = log.StartsWith(before, StringComparison.Ordinal) ? log[before.Length..] : "";
+		string detail = RequiredElement(window, "MessageDialogDetail").Name;
+		if (added.Length == 0
+			|| !log.StartsWith(checkpointLog, StringComparison.Ordinal)
+			|| !added.Contains("[INSPECTION] LINE-1;Machine_1;1-L;=NG:DiffFile Inspection Error(", StringComparison.Ordinal)
+			|| !added.Contains("=NG:DiffFile Inspection Error(", StringComparison.Ordinal)
+			|| !added.Contains("a.bin)", StringComparison.Ordinal)
+			|| !added.Contains("Virtual-B=NG:Previous group inspection failed", StringComparison.Ordinal)
+			|| added.Contains(";MatrixA=OK:", StringComparison.Ordinal)
+			|| added.Contains(";MatrixB=OK:", StringComparison.Ordinal)
+			|| added.Contains("NG:Inspection Error(UpdateCommon.inf)", StringComparison.Ordinal)
+			|| !message.Name.EndsWith("=1", StringComparison.Ordinal)
+			|| !detail.EndsWith("=1", StringComparison.Ordinal)
+			|| !File.Exists(faultPath + ".applied"))
+			throw new InvalidOperationException($"The inspection mismatch was not reported or the next group was not stopped: {message.Name}; {detail}");
+		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Buttons did not recover after the inspection mismatch.");
+		AssertBackupProgressClosed(window);
+		if (RequiredElement(window, "OperationStatus").Name is not ("待機中" or "Ready")
+			|| window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault
+					&& item.Name is "ユニットソフト転送中・・・" or "Unit Soft Transfer..."))
+			throw new InvalidOperationException("Transfer status or progress remained after the inspection mismatch.");
+		RequiredElement(window, "MessageDialogNoButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(15);
+		while (DateTime.UtcNow < deadline
+			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
+			Thread.Sleep(100);
+		Console.WriteLine($"PASS: file inspection mismatch reported as failure, did not mark the unit successful, and stopped the next group and INF deployment: {message.Name}; {detail}.");
+	}
+
+	private static void InspectTransferCancellation(AutomationElement window, Process process, string logPath, string before)
+	{
+		string checkpointLog = ReadLog(logPath);
+		if (!checkpointLog.StartsWith(before, StringComparison.Ordinal)
+			|| !checkpointLog.Contains(";MatrixA=OK:1->2", StringComparison.Ordinal)
+			|| checkpointLog.Contains(";MatrixB=OK:", StringComparison.Ordinal))
+			throw new InvalidOperationException("The first group did not reach the expected cancellation checkpoint.");
+		AutomationElement[] buttons = window.FindAllDescendants(c => c.ByControlType(ControlType.Button))
+			.Where(button => !button.IsOffscreen && button.IsEnabled
+				&& button.Name is "Cancel" or "キャンセル").ToArray();
+		if (buttons.Length != 1)
+			throw new InvalidOperationException($"Expected one transfer cancellation button; found {buttons.Length}.");
+		buttons[0].AsButton().Invoke();
+		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
+		if (confirmation.Name is not ("転送を中止しますか？" or "Stop Transfer ?"))
+			throw new InvalidOperationException($"Unexpected cancellation confirmation: {confirmation.Name}");
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		string log;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("Application exited during transfer cancellation.");
+			log = ReadLog(logPath);
+			if (log.Contains("[Transfer] Cancelled; success result will not be shown.", StringComparison.Ordinal))
+				break;
+			Thread.Sleep(100);
+		} while (DateTime.UtcNow < deadline);
+		if (!log.Contains("[Transfer] Cancelled; success result will not be shown.", StringComparison.Ordinal)
+			|| !log.StartsWith(checkpointLog, StringComparison.Ordinal)
+			|| !checkpointLog.Contains("[Transfer] LINE-1;Machine_1;1-L=UploadFiles End", StringComparison.Ordinal)
+			|| !checkpointLog.Contains("API=unknown completed: 200 OK", StringComparison.Ordinal)
+			|| log[checkpointLog.Length..].Contains("API=unknown started", StringComparison.Ordinal)
+			|| log.Contains(";MatrixB=OK:", StringComparison.Ordinal)
+			|| log.Contains("API=PostMCFile started", StringComparison.Ordinal))
+			throw new InvalidOperationException("Cancellation did not stop the next group and INF deployment.");
+		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Buttons did not recover after transfer cancellation.");
+		AssertBackupProgressClosed(window);
+		if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false }
+			|| RequiredElement(window, "OperationStatus").Name is not ("待機中" or "Ready")
+			|| window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault
+					&& item.Name is "ユニットソフト転送中・・・" or "Unit Soft Transfer..."))
+			throw new InvalidOperationException("The transfer result or progress remained after cancellation.");
+		Console.WriteLine("PASS: the first group was sent; cancellation stopped inspection and the next group, closed progress, and restored buttons.");
+	}
+
+	private static void WriteDownloadCheckpoint(string faultPath, string temp, string fileName, bool mismatchAfterRelease = false) =>
+		File.WriteAllText(faultPath, JsonSerializer.Serialize(new
+		{
+			Mode = "download-wait-for-release", FileName = fileName,
+			LocalRoot = Path.Combine(temp, "MCFiles"), MismatchAfterRelease = mismatchAfterRelease
+		}));
+
+	private static void WaitForDownloadCheckpoint(string faultPath, Process process, string group)
+	{
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		while (!File.Exists(faultPath + ".applied"))
+		{
+			if (process.HasExited || DateTime.UtcNow >= deadline)
+				throw new TimeoutException($"Transfer did not reach the {group} checkpoint.");
+			Thread.Sleep(100);
+		}
+	}
+
+	private static void AssertGroupProgress(AutomationElement window, string group, double expectedProgress)
+	{
+		DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+		double? actualProgress = null;
+		string? status = null;
+		do
+		{
+			bool messageVisible = window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault && item.Name == $"Transfering {group}");
+			var bars = window.FindAllDescendants(c => c.ByControlType(ControlType.ProgressBar))
+				.Where(item => !item.Properties.IsOffscreen.ValueOrDefault && item.Patterns.RangeValue.IsSupported)
+				.ToArray();
+			if (bars.Length == 1)
+				actualProgress = bars[0].Patterns.RangeValue.Pattern.Value.Value;
+			status = RequiredElement(window, "OperationStatus").Name;
+			if (messageVisible && actualProgress is double value && Math.Abs(value - expectedProgress) < 0.1
+				&& status is "ユニットソフト転送中・・・" or "Unit Soft Transfer...")
+			{
+				Console.WriteLine($"PASS: {group} progress {value}/1000 and transfer operation status.");
+				return;
+			}
+			Thread.Sleep(100);
+		} while (DateTime.UtcNow < deadline);
+		throw new InvalidOperationException($"Unexpected progress for {group}: expected {expectedProgress}, actual {actualProgress}, status {status}.");
+	}
+
 	private static void InspectConfirmation(AutomationElement window, Tree tree, Line[] lines, string logPath,
-		Process process, string backupPath, string? faultPath = null)
+		Process process, string backupPath, string? faultPath = null, bool cancelBackup = false, bool failSecond = false,
+		bool failFolders = false)
 	{
 		Line line = lines.Single(item => item.Name == "LINE-1");
 		Machine[] machines = line.Machines
@@ -528,20 +1748,39 @@ internal static class ActualTreeInspection
 		SetChecked(grid, FindUnit(grid, unit), true);
 		var selected = baseline.Units.ToDictionary(entry => entry.Key, entry => entry.Key == unit);
 		VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "confirmation selection");
+		if (failSecond)
+		{
+			string[] additionalModules = ["2-L", "3-L"];
+			for (int index = 0; index < additionalModules.Length; index++)
+			{
+				TreeItem next = FindUnique(WaitForItems(machineItem, machine.Modules.Length), additionalModules[index], "additional module");
+				ClickLabel(tree, next);
+				AutomationElement nextGrid = WaitForElement(window, "ModuleUnitGrid", logPath, process, next.Name);
+				VerifyInformationRead(logPath, index + 2);
+				UnitSnapshot nextBaseline = ReadUnitSnapshot(nextGrid, RequiredElement(window, "ModuleGroupHost"));
+				if (nextBaseline.Units.Count == 0)
+					throw new InvalidOperationException($"{next.Name} has no selectable units for the backup-failure inspection.");
+				SetChecked(nextGrid, RequiredElement(nextGrid, "UnitSelectAll").AsCheckBox(), false);
+				SetChecked(nextGrid, FindUnit(nextGrid, nextBaseline.Units.Keys.First()), true);
+			}
+		}
 		if (!start.IsEnabled)
 			throw new InvalidOperationException("Transfer start is disabled with a selected unit.");
 		string selectionStatus = RequiredElement(window, "SelectionStatus").Name;
 		string selectedCount = RequiredElement(window, "SelectedUnitCount").Name;
-		if (selectedCount != "1")
-			throw new InvalidOperationException($"Expected one selected unit, found {selectedCount}.");
+		if (selectedCount != (failSecond ? "3" : "1"))
+			throw new InvalidOperationException($"Unexpected selected unit count: {selectedCount}.");
 		string beforeLog = ReadLog(logPath);
 		start.AsButton().Invoke();
 		AutomationElement message = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
-		if (!message.Name.Contains("1 Module", StringComparison.Ordinal))
+		if (!message.Name.Contains(failSecond ? "3 Module" : "1 Module", StringComparison.Ordinal))
 			throw new InvalidOperationException($"Unexpected transfer confirmation: {message.Name}");
 		if (faultPath != null)
 		{
-			InspectBackupFailure(window, process, logPath, faultPath);
+			if (cancelBackup)
+				InspectBackupCancellation(window, process, logPath, faultPath);
+			else
+				InspectBackupFailure(window, process, logPath, faultPath, failSecond, failFolders);
 			return;
 		}
 		RequiredElement(window, "ConfirmationCancelButton").AsButton().Invoke();
@@ -566,15 +1805,93 @@ internal static class ActualTreeInspection
 		if (added.Contains("[BACKUP]", StringComparison.Ordinal) || added.Contains("[Transfer]", StringComparison.Ordinal))
 			throw new InvalidOperationException("Backup or transfer activity was logged after cancellation.");
 		Console.WriteLine("PASS: GUI-003/004: no-target button, single-module confirmation, cancellation and selection restoration.");
-		Console.WriteLine("NOTE: remote file/INF state is not independently checked by this scenario.");
+		Console.WriteLine("NOTE: the PowerShell runner independently checks device files and INF.");
 	}
 
-	private static void InspectBackupFailure(AutomationElement window, Process process, string logPath, string faultPath)
+	private static void InspectBackupCancellation(AutomationElement window, Process process, string logPath, string faultPath)
+	{
+		if (!File.Exists(faultPath + ".ready"))
+			throw new InvalidOperationException("The fault-injection test build is not enabled.");
+		File.WriteAllText(faultPath, """{"Mode":"download-wait-for-cancellation","FileName":"UpdateCommon.inf"}""");
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+		while (!File.Exists(faultPath + ".applied"))
+		{
+			if (process.HasExited || DateTime.UtcNow >= deadline)
+				throw new TimeoutException("Backup did not reach the cancellation checkpoint.");
+			Thread.Sleep(100);
+		}
+		string[] backupTitles = [
+			"ユニットソフトをバックアップしています・・・",
+			"Backup Unit soft ...",
+			"Backup Unit soft"
+		];
+		if (!window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+			.Any(item => !item.Properties.IsOffscreen.ValueOrDefault
+				&& backupTitles.Contains(item.Name, StringComparer.Ordinal))
+			|| !window.FindAllDescendants(c => c.ByControlType(ControlType.ProgressBar))
+				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault))
+			throw new InvalidOperationException("The backup title and progress bar are not visible during the backup.");
+		if (RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Application exit is enabled during the backup.");
+		var buttons = window.FindAllDescendants(c => c.ByControlType(ControlType.Button))
+			.Where(button => !button.IsOffscreen && button.IsEnabled
+				&& (button.Name == "Cancel" || button.Name == "キャンセル"))
+			.ToArray();
+		if (buttons.Length != 1)
+			throw new InvalidOperationException($"Expected one progress cancellation button; found {buttons.Length}.");
+		buttons[0].AsButton().Invoke();
+		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
+		if (confirmation.Name is not ("転送を中止しますか？" or "Stop Transfer ?"))
+			throw new InvalidOperationException($"Unexpected cancellation confirmation: {confirmation.Name}");
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(60);
+		AutomationElement? message;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("Application exited during backup cancellation.");
+			message = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+			if (message is { IsOffscreen: false })
+				break;
+			Thread.Sleep(100);
+		} while (DateTime.UtcNow < deadline);
+		if (message is not { IsOffscreen: false }
+			|| message.Name is not ("バックアップが中止されました" or "Backup Canceled"))
+			throw new InvalidOperationException($"Expected the backup cancellation message, found: {message?.Name}");
+		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		deadline = DateTime.UtcNow.AddSeconds(15);
+		while (DateTime.UtcNow < deadline && !ReadLog(logPath).Contains("[Transfer] Cancelled before update transfer started.", StringComparison.Ordinal))
+			Thread.Sleep(100);
+		string log = ReadLog(logPath);
+		if (!log.Contains("[Transfer] Cancelled before update transfer started.", StringComparison.Ordinal)
+			|| log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal)
+			|| log.Contains("[GUI-TEST] Update blocked by fault test guard.", StringComparison.Ordinal))
+			throw new InvalidOperationException("Backup cancellation did not stop the update.");
+		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Buttons were not restored after backup cancellation.");
+		AssertBackupProgressClosed(window);
+		QuitAfterBackup(window, process, logPath);
+		Console.WriteLine("PASS: GUI-005 backup progress is displayed; GUI-006 cancellation stops the update and restores the buttons.");
+	}
+
+	private static void InspectBackupFailure(AutomationElement window, Process process, string logPath, string faultPath, bool failSecond, bool failFolders)
 	{
 		if (!File.Exists(faultPath + ".ready"))
 			throw new InvalidOperationException("The application does not have the fault-injection test build enabled; transfer was not started.");
-		File.WriteAllText(faultPath, """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
+		File.WriteAllText(faultPath, failSecond
+			? """{"Mode":"download-wait-for-release","FileName":"UpdateCommon.inf"}"""
+			: """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
 		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		if (failSecond)
+		{
+			WaitForDownloadCheckpoint(faultPath, process, "first backup");
+			File.Move(faultPath + ".applied", faultPath + ".first-backup-applied");
+			File.WriteAllText(faultPath, failFolders
+				? """{"Mode":"directory-failure","FileName":"CHPalette"}"""
+				: """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
+			File.WriteAllText(faultPath + ".release", "");
+		}
 		DateTime deadline = DateTime.UtcNow.AddSeconds(120);
 		AutomationElement? error;
 		do
@@ -597,12 +1914,22 @@ internal static class ActualTreeInspection
 		if (!expectedMessages.Contains(message, StringComparer.Ordinal))
 			throw new InvalidOperationException($"Unexpected backup failure message: {message}");
 		if (!File.Exists(faultPath + ".applied"))
-			throw new InvalidOperationException($"The expected download fault was not applied. Dialog: {message}; {detail}");
+			throw new InvalidOperationException($"The expected fault was not applied. Dialog: {message}; {detail}");
 		string log = ReadLog(logPath);
 		if (!log.Contains("[BACKUP] LINE-1;Machine_1;1-L=Backup Start", StringComparison.Ordinal)
-			|| !log.Contains("GetMachineFiles Error", StringComparison.Ordinal))
-			throw new InvalidOperationException("The backup start and download failure were not both recorded.");
-		if (log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal))
+			|| !log.Contains(failFolders ? "[BACKUP] Error: GUI test: injected FTP directory creation failure."
+				: "GetMachineFiles Error", StringComparison.Ordinal))
+			throw new InvalidOperationException("The backup start and injected failure were not both recorded.");
+		if (failFolders && !detail.Contains("GUI test: injected FTP directory creation failure.", StringComparison.Ordinal))
+			throw new InvalidOperationException($"The folder failure detail was not displayed: {detail}");
+		if (failSecond && (!log.Contains("[BACKUP] LINE-1;Machine_1;1-L=Backup End", StringComparison.Ordinal)
+			|| !log.Contains("[BACKUP] LINE-1;Machine_1;2-L=Backup Start", StringComparison.Ordinal)
+			|| log.Contains("[BACKUP] LINE-1;Machine_1;2-L=Backup End", StringComparison.Ordinal)
+			|| log.Contains("[BACKUP] LINE-1;Machine_1;3-L=Backup Start", StringComparison.Ordinal)))
+			throw new InvalidOperationException("The first backup did not complete before the second backup failed.");
+		if (log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal)
+			|| log.Contains("[Transfer] LINE-1;Machine_1;2-L=Start", StringComparison.Ordinal)
+			|| log.Contains("[Transfer] LINE-1;Machine_1;3-L=Start", StringComparison.Ordinal))
 			throw new InvalidOperationException("Update transfer started despite backup failure.");
 		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
 		deadline = DateTime.UtcNow.AddSeconds(15);
@@ -617,7 +1944,37 @@ internal static class ActualTreeInspection
 		Thread.Sleep(500);
 		if (ReadLog(logPath).Contains("[GUI-TEST] Update blocked by fault test guard.", StringComparison.Ordinal))
 			throw new InvalidOperationException("Backup failure did not prevent the update before the test guard.");
-		Console.WriteLine($"PASS: GUI-006 backup download failure was injected, reported, and did not start update. Dialog: {message}; {detail}");
+		AssertBackupProgressClosed(window);
+		QuitAfterBackup(window, process, logPath);
+		Console.WriteLine(failSecond
+			? $"PASS: the first backup completed, the second {(failFolders ? "folder creation" : "download")} failed, the third was skipped, and no update started. Dialog: {message}; {detail}"
+			: $"PASS: GUI-006 backup download failure was injected, reported, and did not start update. Dialog: {message}; {detail}");
+	}
+
+	private static void AssertBackupProgressClosed(AutomationElement window)
+	{
+		string[] titles = ["ユニットソフトをバックアップしています・・・", "Backup Unit soft ...", "Backup Unit soft"];
+		if (window.FindAllDescendants(c => c.ByControlType(ControlType.Text))
+			.Any(item => !item.Properties.IsOffscreen.ValueOrDefault && titles.Contains(item.Name, StringComparer.Ordinal)))
+			throw new InvalidOperationException("The backup progress title is still visible.");
+		if (window.FindAllDescendants(c => c.ByControlType(ControlType.Button))
+			.Any(button => !button.IsOffscreen && button.IsEnabled
+				&& (button.Name == "Cancel" || button.Name == "キャンセル")))
+			throw new InvalidOperationException("The backup progress cancellation button is still visible.");
+	}
+
+	private static void QuitAfterBackup(AutomationElement window, Process process, string logPath)
+	{
+		if (Directory.Exists(@"C:\DecompBin"))
+			throw new InvalidOperationException("Cannot test application exit: C:\\DecompBin exists and application shutdown would delete it.");
+		AutomationElement exit = RequiredElement(window, "ExitApplicationButton");
+		if (!exit.IsEnabled)
+			throw new InvalidOperationException("Exit button was not restored after backup failure.");
+		exit.AsButton().Invoke();
+		WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
+		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		if (!process.WaitForExit(15000))
+			throw new TimeoutException("Application did not exit after backup failure.");
 	}
 
 	private static void SetTreeSelection(Tree tree, TreeItem item, bool selected)
@@ -714,7 +2071,7 @@ internal static class ActualTreeInspection
 	}
 
 	private static void InspectOptionModules(AutomationElement window, Tree tree, Line[] lines, string logPath,
-		Process process, Dictionary<string, UnitSnapshot> snapshots)
+		Process process, Dictionary<string, UnitSnapshot> snapshots, bool verifySelectionLinks)
 	{
 		Line line = lines.Single(item => item.Name == "LINE-1");
 		Machine[] machines = line.Machines
@@ -739,6 +2096,8 @@ internal static class ActualTreeInspection
 			AutomationElement host = RequiredElement(window, "ModuleGroupHost");
 			UnitSnapshot baseline = ReadUnitSnapshot(grid, host);
 			snapshots.Add(name, baseline);
+			if (!verifySelectionLinks)
+				continue;
 			var expected = baseline.Units.ToDictionary(entry => entry.Key, _ => false);
 			CheckBox all = RequiredElement(grid, "UnitSelectAll").AsCheckBox();
 			SetChecked(grid, all, false);
@@ -828,6 +2187,8 @@ internal static class ActualTreeInspection
 		var rows = new Dictionary<(string, string), bool>();
 		var units = new Dictionary<(string, string), bool?>();
 		var groups = new Dictionary<string, (int, bool?)>();
+		var statuses = new Dictionary<(string, string), string>();
+		var previousVersions = new Dictionary<(string, string), string>();
 		bool scrollable = grid.Patterns.Scroll.IsSupported && grid.Patterns.Scroll.Pattern.VerticallyScrollable.Value;
 		foreach (int percent in scrollable ? Enumerable.Range(0, 21).Select(index => index * 5) : [0])
 		{
@@ -839,7 +2200,15 @@ internal static class ActualTreeInspection
 				string status = row.Properties.ItemStatus.ValueOrDefault ?? "";
 				if (!bool.TryParse(status, out bool selectable))
 					throw new InvalidOperationException($"Unit selectability is unavailable: {row.Name}.");
-				AddConsistent(rows, (row.HelpText, row.Name), selectable);
+				var key = (row.HelpText, row.Name);
+				AddConsistent(rows, key, selectable);
+				AutomationElement? statusElement = row.FindFirstDescendant(c => c.ByAutomationId("UnitStatus"));
+				if (statusElement != null)
+					AddConsistent(statuses, key, statusElement.Name);
+				AutomationElement? previousVersion = row.FindFirstDescendant(
+					c => c.ByAutomationId("UnitPreviousVersion"));
+				if (previousVersion != null)
+					AddConsistent(previousVersions, key, previousVersion.Name);
 			}
 			foreach (var unit in grid.FindAllDescendants(c => c.ByAutomationId("UnitSelect")))
 				AddConsistent(units, (unit.HelpText, unit.Name), unit.AsCheckBox().IsChecked);
@@ -855,7 +2224,7 @@ internal static class ActualTreeInspection
 		if (!rows.Where(row => row.Value).Select(row => row.Key).ToHashSet().SetEquals(units.Keys))
 			throw new InvalidOperationException("Selectable unit checkboxes do not cover all selectable rows.");
 		ScrollGridToTop(grid);
-		return new(rows, units, groups);
+		return new(rows, units, groups, statuses, previousVersions);
 	}
 
 	private static void AddConsistent<TKey, TValue>(Dictionary<TKey, TValue> values, TKey key, TValue value) where TKey : notnull

@@ -427,7 +427,7 @@ namespace WpfApp1_cmd.ViewModel
 		public StreamWriter? LogWriter { get; set; } = null;
 
 		public int TransferErrorCount { get; set; } = 0;    // PostMcFile でのエラー数
-		public int TransferSuccessCount { get; set; } = 0;  // PostMcFile での成功数
+		public int TransferSuccessCount { get; set; } = 0;  // 転送成功数 (検査有効時は検査成功数)
 		public long TransferCount { get; set; } = 0;          // 転送数(ユニット数)
 		public long TransferedCount { get; set; } = 0;        // 転送済み数(ユニット数)
 		private bool IsBackupedData { get; set; } = false;    // バックアップデータを読み込んだかどうか
@@ -1610,6 +1610,15 @@ namespace WpfApp1_cmd.ViewModel
 		private UnitVersion? _activeUnitTransfer;
 		private bool _isTransferOperationRunning;
 
+		private async Task CloseTransferProgressAsync()
+		{
+			if (Progress != null)
+			{
+				await Progress.CloseAsync();
+				Progress = null;
+			}
+		}
+
 		private async void StartTransfer()
 		{
 			await StartTransferAsync();
@@ -1785,10 +1794,7 @@ namespace WpfApp1_cmd.ViewModel
 					async () =>
 					{
 						CanTransferStartFlag.Value = true;
-						if (Progress != null)
-						{
-							await Progress.CloseAsync();
-						}
+						await CloseTransferProgressAsync();
 					},
 					StopTransferExecute,
 					async () =>
@@ -1818,10 +1824,7 @@ namespace WpfApp1_cmd.ViewModel
 				}
 				else
 				{
-					if (Progress != null)
-					{
-						await Progress.CloseAsync();
-					}
+					await CloseTransferProgressAsync();
 					try
 					{
 						bool backupSucceeded = await backUpTask;
@@ -1911,7 +1914,7 @@ namespace WpfApp1_cmd.ViewModel
 
 				//別スレッドで転送処理を実行
 				IsTransfering = true;
-				Task task = startUpdate();
+				Task<bool> task = startUpdate();
 
 				bool isCancel = await _operationProgressMonitor.WaitAsync(
 					task,
@@ -1920,10 +1923,7 @@ namespace WpfApp1_cmd.ViewModel
 					async () =>
 					{
 						CanTransferStartFlag.Value = true;
-						if (Progress != null)
-						{
-							await Progress.CloseAsync();
-						}
+						await CloseTransferProgressAsync();
 					},
 					StopTransferExecute,
 					async () =>
@@ -1962,18 +1962,15 @@ namespace WpfApp1_cmd.ViewModel
 							"MainWindow");
 					}
 				}
-				else if (isUnitExecution)
+				else
 				{
-					await task;
+					ret = await task;
 				}
 
 				StopUnitTransferProgress(unitTransferUnit);
 				if (isCancel || token.IsCancellationRequested)
 				{
-					if (Progress != null)
-					{
-						await Progress.CloseAsync();
-					}
+					await CloseTransferProgressAsync();
 					CanTransferStartFlag.Value = true;
 					CanAppQuitFlag.Value = true;
 					AddLog("[Transfer] Cancelled; success result will not be shown.");
@@ -1981,10 +1978,7 @@ namespace WpfApp1_cmd.ViewModel
 				}
 				if (isCancel == false)
 				{
-					if (Progress != null)
-					{
-						await Progress.CloseAsync();
-					}
+					await CloseTransferProgressAsync();
 					if( ErrorInfo.ErrCode != ErrorCode.OK )
 					{
 						//エラーが発生した
@@ -2004,7 +1998,8 @@ namespace WpfApp1_cmd.ViewModel
 					Resource.Info,
 					Resource.Success,
 					Resource.Fail,
-					Resource.TransferInformation);
+					Resource.TransferInformation,
+					ret);
 			var showResult = await MsgBox.Show(completionPresentation.DialogTitle,
 									completionPresentation.SuccessMessage,
 									completionPresentation.FailureMessage,
@@ -3088,6 +3083,21 @@ namespace WpfApp1_cmd.ViewModel
 			{
 				return false;
 			}
+			bool inspectionEnabled = ArgOptions.GetOptionBool(
+				"--inspection", Config.Options.GetDefaultOption("inspection", false));
+			UpdateCommonVersionUnit[] installedVersions = [];
+			string[] lines = module.UpdateStrings;
+			if (inspectionEnabled)
+			{
+				if (!await GetModuleBackupUpdateInfo(lcu, machine, module, token)
+					|| module.MachineUpdateInfo == null || module.MachineUpdateStrings is not string[] machineLines)
+				{
+					AddLog($"[ERROR] {lcu.Name};{machine.Name};{module.Name}=Cannot inspect: installed UpdateCommon.inf unavailable");
+					return false;
+				}
+				installedVersions = UpdateCommonService.CaptureVersions(module.MachineUpdateInfo);
+				lines = (string[])machineLines.Clone();
+			}
 			UnitVersion[] unitVersionSnapshot = new UnitVersion[module.UnitVersions.Count];
 			string?[] unitVersionNames = new string?[module.UnitVersions.Count];
 			for (int index = 0; index < module.UnitVersions.Count; index++)
@@ -3128,8 +3138,6 @@ namespace WpfApp1_cmd.ViewModel
 			}
 			*/
 
-			string[] lines = module.UpdateStrings;
-
 			//(転送データの)バージョン情報からパスのみを取り出してリスト化
 			List<UpdateFileGroupResult> unitFiles =
 				await CreateUpdateFileListAsync(module.UnitVersions, token);
@@ -3146,8 +3154,6 @@ namespace WpfApp1_cmd.ViewModel
 			}
 
 			ModuleUpdateVersion[] updateVersions = new ModuleUpdateVersion[unitVersionSnapshot.Length];
-			UpdateCommonVersionUnit[] updateCommonUnits =
-				new UpdateCommonVersionUnit[unitVersionSnapshot.Length];
 			for (int index = 0; index < unitVersionSnapshot.Length; index++)
 			{
 				token.ThrowIfCancellationRequested();
@@ -3159,7 +3165,6 @@ namespace WpfApp1_cmd.ViewModel
 					version.CurVersion,
 					version.NewVersion,
 					version.Attribute);
-				updateCommonUnits[index] = new UpdateCommonVersionUnit(version.Name, version.CurVersion);
 			}
 			ModuleUpdateTransferPreparation preparation = await Task.Run(
 				() => _moduleUpdateService.BuildTransferPreparation(
@@ -3208,6 +3213,11 @@ namespace WpfApp1_cmd.ViewModel
 						AddLog($"[Transfer] {lcu.Name};{machine.Name};{module.Name};{fileGroup.GroupName}=NG:Transfer Stop");
 						return false;
 					}
+					if (!inspectionSucceeded)
+					{
+						AddLog($"[Transfer] {lcu.Name};{machine.Name};{module.Name};{fileGroup.GroupName}=NG:Previous group inspection failed");
+						return false;
+					}
 					Progress?.SetMessage($"Transfering {fileGroup.GroupName}");
 					return true;
 				},
@@ -3222,40 +3232,16 @@ namespace WpfApp1_cmd.ViewModel
 						cancellationToken),
 				(_, count) =>
 				{
-					TransferSuccessCount += count;
+					if (!inspectionEnabled)
+					{
+						TransferSuccessCount += count;
+					}
 					TransferedCount += count;
 					UpdateProgress(TransferedCount, TransferCount, count);
 				},
 				async (fileGroup, stateChanges) =>
 				{
-					foreach (ModuleUpdateStateChange change in stateChanges)
-					{
-						token.ThrowIfCancellationRequested();
-						int? unitVersionIndex = unitVersionLookup.FindIndex(change.Name);
-						UnitVersion? unitVersion = unitVersionIndex is int index
-							? unitVersionSnapshot[index]
-							: null;
-						if (unitVersion != null)
-						{
-							unitVersion.IsUpdated.Value = true;
-						}
-
-						if (change.IsUpdateCommonVersionChanged)
-						{
-							if (unitVersionIndex is int updatedIndex)
-							{
-								transferredVersions.Add(updateVersions[updatedIndex]);
-								updateCommonUnits[updatedIndex] = new UpdateCommonVersionUnit(
-									updateCommonUnits[updatedIndex].Name,
-									change.NewVersion);
-							}
-							AddLog($"[Transfer] {lcu.Name};{machine.Name};{module.Name};{change.Name}=OK:{change.CurrentVersion}->{change.NewVersion}");
-							AddLog($"[File] {change.Name} Path={change.Path} FuserPath={change.FuserPath}");
-						}
-					}
-					if (ArgOptions.GetOptionBool(
-						"--inspection",
-						Config.Options.GetDefaultOption("inspection", false)))
+					if (inspectionEnabled)
 					{
 						List<string> machineFiles = fileGroup.MachineFiles.ToList();
 						List<string> lcuFiles = fileGroup.LcuFiles.ToList();
@@ -3284,16 +3270,44 @@ namespace WpfApp1_cmd.ViewModel
 						if (!inspectionResult.DownloadSucceeded)
 						{
 							inspectionSucceeded = false;
+							TransferErrorCount++;
 							AddLog($"[INSPECTION] {lcu.Name};{machine.Name};{module.Name};{fileGroup.GroupName}=NG:GetMcFile Inspection Error");
+							return;
 						}
-						else
-						{
-							inspectionSucceeded &= LogModuleFileInspectionResults(
+						TransferSuccessCount += inspectionResult.FileResults.Count(result => result.IsMatch);
+						if (!LogModuleFileInspectionResults(
 								lcu,
 								machine,
 								module,
 								inspectionResult.FileResults,
-								token);
+								token))
+						{
+							inspectionSucceeded = false;
+							TransferErrorCount++;
+							return;
+						}
+					}
+
+					foreach (ModuleUpdateStateChange change in stateChanges)
+					{
+						token.ThrowIfCancellationRequested();
+						int? unitVersionIndex = unitVersionLookup.FindIndex(change.Name);
+						UnitVersion? unitVersion = unitVersionIndex is int index
+							? unitVersionSnapshot[index]
+							: null;
+						if (unitVersion != null && change.IsUpdateCommonVersionChanged)
+						{
+							unitVersion.IsUpdated.Value = true;
+						}
+
+						if (change.IsUpdateCommonVersionChanged)
+						{
+							if (unitVersionIndex is int updatedIndex)
+							{
+								transferredVersions.Add(updateVersions[updatedIndex]);
+							}
+							AddLog($"[Transfer] {lcu.Name};{machine.Name};{module.Name};{change.Name}=OK:{change.CurrentVersion}->{change.NewVersion}");
+							AddLog($"[File] {change.Name} Path={change.Path} FuserPath={change.FuserPath}");
 						}
 					}
 				},
@@ -3304,9 +3318,8 @@ namespace WpfApp1_cmd.ViewModel
 			lines = UpdateCommonService.SetTransferredFilePaths(lines, transferredVersions, token);
 
 			// 転送成功ファイルがある場合だけUpdateCommon.infを更新する。
-			bool inspectionEnabled = ArgOptions.GetOptionBool(
-				"--inspection",
-				Config.Options.GetDefaultOption("inspection", false));
+			UpdateCommonVersionUnit[] updateCommonUnits =
+				UpdateCommonService.CreateExpectedVersions(installedVersions, transferredVersions);
 			ModuleUpdateCommonDeploymentResult deploymentResult =
 				await _updateCommonService.DeployIfNeededAsync(
 					new ModuleUpdateCommonDeploymentRequest(
@@ -3324,7 +3337,12 @@ namespace WpfApp1_cmd.ViewModel
 							Define.TXT_ENCODING,
 							inspectionEnabled,
 							inspectionEnabled),
-						updateCommonUnits),
+						updateCommonUnits)
+						{
+							TransferredCountAtEnd = inspectionSucceeded
+								? TransferSuccessCount
+								: transferredCountAtStart
+						},
 					new LcuUpdateCommonDeploymentGateway(lcu.LcuCtrl),
 					token);
 			if (deploymentResult.WasDeployed)
@@ -3334,6 +3352,8 @@ namespace WpfApp1_cmd.ViewModel
 					module.UpdateStrings = lines;
 					module.UpdateInfo = new IniFileParser(
 						Path.Combine(Path.GetTempPath(), Define.UPDATE_INFO_FILE));
+					module.MachineUpdateInfo = module.UpdateInfo;
+					module.MachineUpdateStrings = lines;
 				}
 				ret = ret && deploymentResult.UploadSucceeded;
 				if (!deploymentResult.UploadSucceeded)
@@ -3355,12 +3375,11 @@ namespace WpfApp1_cmd.ViewModel
 						Define.MC_PERIPHERAL_PATH,
 						Define.UPDATE_INFO_FILE);
 					CheckUpdateCommon(deploymentResult.Inspection, inspectionFilePath, token);
-					ret = ret
-						&& deploymentResult.Inspection.FileExists
-						&& deploymentResult.Inspection.ReadError == null
-						&& !deploymentResult.Inspection.Entries.Any(
-							entry => entry.Status == UpdateCommonVersionStatus.Mismatched);
+					foreach (string section in UpdateCommonService.MissingExpectedSections(deploymentResult.Inspection, updateCommonUnits))
+						AddLog($"[INSPECTION] {lcu.Name};{machine.Name};{module.Name}=NG:Missing section {section}");
 				}
+				if (inspectionEnabled && !UpdateCommonService.VersionsMatch(deploymentResult.Inspection, updateCommonUnits))
+					ret = false;
 			}
 
 			//for Debug
@@ -4146,39 +4165,46 @@ namespace WpfApp1_cmd.ViewModel
 				if (!succeeded)
 				{
 					AddLog($"[ERROR] {lcu.Name}: {Resource.GetLineInfoError}");
-					return;
+					refreshed.Children.Clear();
+					if (refreshed.ErrCode == ErrorCode.OK)
+						MarkLcuLineInfoError(refreshed);
 				}
 
-				int index = TreeViewItems.IndexOf(lcu);
-				if (index < 0)
-				{
-					throw new InvalidOperationException("The line being refreshed is no longer in the tree.");
-				}
-				foreach (string key in _viewCacheKeyRemovalBuilder.BuildForLine(viewModeTable.Keys, lcu))
-				{
-					viewModeTable.Remove(key);
-				}
-				TreeViewItems[index] = refreshed;
-				LcuViewModel lineView = new(refreshed, refreshed.Children);
-				viewModeTable[refreshed.GetViewName()] = lineView;
-				SelectedItem = refreshed;
-				ActiveView = lineView;
-				IsLcuMenuEnabled = true;
-				CanExecuteLcuCommand.Value = true;
+				ReplaceRefreshedLine(lcu, refreshed);
 			}
 			catch (Exception exception)
 			{
 				AddLog($"[ERROR] {lcu.Name}: {Resource.GetLineInfoError} {exception}");
+				if (TreeViewItems.Contains(lcu))
+				{
+					LcuInfo failed = new(
+						lcu.LcuCtrl.Name, lcu.LcuId, _fileTransferClient, _webApiClient, AddCommunicationLog)
+					{
+						Name = lcu.Name,
+						ItemType = MachineType.LCU
+					};
+					failed.IsExpanded.Value = lcu.IsExpanded.Value;
+					MarkLcuLineInfoError(failed);
+					ReplaceRefreshedLine(lcu, failed);
+				}
 				errorMessage = exception.Message;
 			}
 			finally
 			{
 				try
 				{
+#if GUI_TEST_FAULT_INJECTION
+					if (Environment.GetEnvironmentVariable("PERIPHERAL_GUI_FAULT_FILE") != null)
+						AddLog("[GUI-TEST] Closing refresh progress.");
+#endif
 					if (progress != null)
 					{
 						await progress.CloseAsync();
 					}
+#if GUI_TEST_FAULT_INJECTION
+					if (Environment.GetEnvironmentVariable("PERIPHERAL_GUI_FAULT_FILE") != null)
+						AddLog("[GUI-TEST] Refresh progress closed.");
+#endif
 				}
 				finally
 				{
@@ -4193,6 +4219,22 @@ namespace WpfApp1_cmd.ViewModel
 				await MsgBox.Show(Resource.Error, lcu.Name ?? "", Resource.GetLineInfoError,
 					errorMessage, (int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR), "MainWindow");
 			}
+		}
+
+		private void ReplaceRefreshedLine(LcuInfo previous, LcuInfo refreshed)
+		{
+			int index = TreeViewItems.IndexOf(previous);
+			if (index < 0)
+				throw new InvalidOperationException("The line being refreshed is no longer in the tree.");
+			foreach (string key in _viewCacheKeyRemovalBuilder.BuildForLine(viewModeTable.Keys, previous))
+				viewModeTable.Remove(key);
+			TreeViewItems[index] = refreshed;
+			LcuViewModel lineView = new(refreshed, refreshed.Children);
+			viewModeTable[refreshed.GetViewName()] = lineView;
+			SelectedItem = refreshed;
+			ActiveView = lineView;
+			IsLcuMenuEnabled = true;
+			CanExecuteLcuCommand.Value = true;
 		}
 
 		private void CompleteLcuLineInfoLoad(
@@ -4261,9 +4303,15 @@ namespace WpfApp1_cmd.ViewModel
 			IReadOnlyCollection<string?>? supportedMachineTypes = null)
 		{
 			using IDisposable status = StatusBar.BeginOperation(Resource.ReadLineInformation);
+			ILcuLineInfoGateway lineGateway = new LcuCtrlLineInfoGateway(lcu.LcuCtrl);
+#if GUI_TEST_FAULT_INJECTION
+			string? controlPath = Environment.GetEnvironmentVariable("PERIPHERAL_GUI_FAULT_FILE");
+			if (controlPath != null)
+				lineGateway = new GuiLineInfoFaultGateway(lineGateway, controlPath + ".line");
+#endif
 			LcuLineInfoResponseResult<LineInfo> responseResult =
 				await _lcuLineInfoService.GetLineInfoAsync<LineInfo>(
-					new LcuCtrlLineInfoGateway(lcu.LcuCtrl),
+					lineGateway,
 					lineInfo => lineInfo?.Line?.Machines != null,
 					token);
 			token.ThrowIfCancellationRequested();

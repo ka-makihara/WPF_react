@@ -6,6 +6,40 @@ using WpfApp1_cmd.Services;
 public class ModuleBackupService_BackupTests
 {
 	[Fact]
+	public async Task BackupAsync_FiltersUnselectedReferencesWithoutModifyingSource()
+	{
+		string backupPath = CreateTemporaryDirectory();
+		try
+		{
+			string[] original =
+			[
+				"[Unit]", "Version=1", "Path=Fuji/Data/unit.dat",
+				"FuserPath=Fuji/Data/unrelated.fus", "",
+				"[Other]", "Path=Fuji/Data/unrelated.dat"
+			];
+			var gateway = new FakeModuleBackupGateway { SourceInf = original };
+			ModuleBackupResult result = await new ModuleBackupService(() => new DateTime(2026, 10, 27, 16, 0, 0))
+				.BackupAsync(CreateRequest(backupPath), gateway, CancellationToken.None);
+
+			Assert.Equal(ModuleBackupResult.Succeeded, result);
+			Assert.Equal(
+				["Fuji/Data/unit.dat", "Fuji/System3/Program/Peripheral/UpdateCommon.inf"],
+				gateway.DownloadedFiles);
+			Assert.Equal(
+				["#UpdateInfo=lcu-1;machine-1;module-1;2026/10/27 16:00:00",
+				 "[Unit]", "Version=1", "Path=Fuji/Data/unit.dat", ""],
+				await File.ReadAllLinesAsync(Path.Combine(backupPath, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf")));
+			Assert.Equal(
+				["[Unit]", "Version=1", "Path=Fuji/Data/unit.dat", "FuserPath=Fuji/Data/unrelated.fus", "",
+				 "[Other]", "Path=Fuji/Data/unrelated.dat"], original);
+		}
+		finally
+		{
+			Directory.Delete(backupPath, recursive: true);
+		}
+	}
+
+	[Fact]
 	public async Task BackupAsync_CreatesPlanDownloadsFilesAndAddsBackupMetadata()
 	{
 		string backupPath = CreateTemporaryDirectory();
@@ -169,6 +203,11 @@ public class ModuleBackupService_BackupTests
 
 	private sealed class FakeModuleBackupGateway : IModuleBackupGateway
 	{
+		public string[] SourceInf { get; init; } =
+		[
+			"[Unit]", "Path=Fuji/Data/unit.dat", "FuserPath=Fuji/Data/unrelated.fus", "",
+			"[Other]", "Path=Fuji/Data/unrelated.dat"
+		];
 		public bool CreateFoldersResult { get; init; } = true;
 		public bool DownloadResult { get; init; } = true;
 		public Action? OnCreateFolders { get; init; }
@@ -215,14 +254,7 @@ public class ModuleBackupService_BackupTests
 				Directory.CreateDirectory(Path.GetDirectoryName(localFile)!);
 				await File.WriteAllLinesAsync(
 					localFile,
-					[
-						"[Unit]",
-						"Path=Fuji/Data/unit.dat",
-						"FuserPath=Fuji/Data/unrelated.fus",
-						"",
-						"[Other]",
-						"Path=Fuji/Data/unrelated.dat"
-					],
+					SourceInf,
 					Encoding.UTF8,
 					cancellationToken);
 			}

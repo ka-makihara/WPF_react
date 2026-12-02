@@ -6,6 +6,59 @@ namespace WpfApp1_cmd.Tests;
 public sealed class UpdateDataLoadService_PathGroupTests
 {
 	[Fact]
+	public void FolderGroup_UnlistedFileWithUnitNameDoesNotUpdateThatUnitsInf()
+	{
+		string root = CreateTemporaryDirectory();
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "a.bin"), "a");
+			File.WriteAllText(Path.Combine(root, "a-fuser.bin"), "fuser");
+			File.WriteAllText(Path.Combine(root, "untouched.bin"), "untouched");
+			UpdateCommonPathEntry[] entries =
+			[
+				new("MatrixA", "/a.bin", "/a-fuser.bin"),
+				new("MatrixUntouched", "/untouched.bin", "")
+			];
+			IReadOnlyList<UpdatePathGroup> paths = new UpdateDataLoadService().BuildPathGroups(
+				entries, root,
+				[
+					new(["MatrixA"], "MatrixUntouched", ["MatrixUntouched"], "Folder"),
+					new(["MatrixUntouched"], "Virtual-Unselected", ["Virtual-Unselected"], "File")
+				]);
+			UpdateFileGroup[] groups =
+			[
+				new("MatrixUntouched", ["MatrixUntouched"], ["MatrixA"], "Folder"),
+				new("Virtual-Unselected", ["Virtual-Unselected"], ["MatrixUntouched"], "File")
+			];
+			UpdateFileVersion[] versions =
+			[
+				new("MatrixA", true, "/a.bin", "/a-fuser.bin", "MatrixUntouched"),
+				new("MatrixUntouched", false, "/untouched.bin", "", "Virtual-Unselected")
+			];
+			UpdateFilePath[] updatePaths = paths.Select(group => new UpdateFilePath(
+				group.GroupName, group.Files.Select(file => new UpdateFileEntry(file.Name, file.Path, file.FusePath)).ToArray())).ToArray();
+			UpdateFileGroupResult planned = Assert.Single(UpdateFileListBuilder.Create(groups, versions, updatePaths, root));
+			UpdateFileListEntry mismatch = Assert.Single(planned.Units.Where(unit => unit.Name == "MatrixUntouched"));
+			Assert.NotNull(mismatch.Path);
+			Assert.Equal(Path.Combine(root, "a-fuser.bin"), Path.GetFullPath(mismatch.Path));
+			string[] lines = ["[MatrixA]", "Version=1", "[MatrixUntouched]", "Version=1"];
+			IReadOnlyList<ModuleUpdateStateChange> changes = new ModuleUpdateService().ApplyTransferredGroup(
+				planned.Units.Select(unit => new ModuleUpdateUnit(unit.Name, unit.Path, unit.FusePath)).ToArray(),
+				[
+					new("MatrixA", "/a.bin", "/a-fuser.bin", "1", "2"),
+					new("MatrixUntouched", "/untouched.bin", "", "1", "2")
+				], root, lines);
+			Assert.False(Assert.Single(changes.Where(change => change.Name == "MatrixUntouched")).IsUpdateCommonVersionChanged);
+			Assert.Equal("Version=1", lines[3]);
+			Assert.Equal("Version=2", lines[1]);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
 	public void Build_GroupsFileEntriesAndRetainsFusePath()
 	{
 		string root = CreateTemporaryDirectory();

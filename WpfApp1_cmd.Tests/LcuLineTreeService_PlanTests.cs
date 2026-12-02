@@ -1,4 +1,5 @@
 using WpfApp1_cmd.Services;
+using WpfApp1_cmd.Models;
 using Xunit;
 
 namespace WpfApp1_cmd.Tests;
@@ -29,6 +30,33 @@ public sealed class LcuLineTreeService_PlanTests
 		Assert.Equal(["Supported"], filtered.Machines.Select(machine => machine.Name));
 		Assert.Equal(["Supported", "Unsupported"], ignored.Machines.Select(machine => machine.Name));
 		Assert.False(Assert.Single(ignored.Machines, machine => machine.Name == "Unsupported").IsSupported);
+	}
+
+	[Fact]
+	public void Create_UsesConfiguredMachineTypesAndKeepsOtherModelsUnselectable()
+	{
+		Assert.True(Config.ReadConfig());
+		LcuMachineDescriptor[] machines =
+		[
+			CreateMachine("NXTR", "NXTR"),
+			CreateMachine("AIMEXR", "AIMEXR"),
+			CreateMachine("Other", "Other")
+		];
+
+		LcuLineTreePlan plan = new LcuLineTreeService().CreatePlan(
+			machines,
+			Config.Options.machineType.Cast<string?>().ToArray(),
+			ignoreMachineType: true,
+			lcuIsSelected: true);
+
+		Assert.Equal(["NXTR", "AIMEXR", "Other"], plan.Machines.Select(machine => machine.Name));
+		Assert.True(Assert.Single(plan.Machines, machine => machine.Name == "NXTR").IsSupported);
+		Assert.True(Assert.Single(plan.Machines, machine => machine.Name == "AIMEXR").IsSupported);
+		LcuMachineTreePlan unsupported = Assert.Single(
+			plan.Machines,
+			machine => machine.Name == "Other");
+		Assert.False(unsupported.IsSupported);
+		Assert.False(unsupported.IsSelected);
 	}
 
 	[Fact]

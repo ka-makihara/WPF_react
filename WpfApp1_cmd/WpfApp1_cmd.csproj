@@ -22,6 +22,7 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(GuiTestFaultInjection)' == 'true'">
     <Compile Include="..\FlaUiSmoke\GuiFaultTransferClient.cs" Link="GuiFaultTransferClient.cs" />
+    <Compile Include="..\FlaUiSmoke\GuiLineInfoFaultGateway.cs" Link="GuiLineInfoFaultGateway.cs" />
   </ItemGroup>
 
   <ItemGroup>

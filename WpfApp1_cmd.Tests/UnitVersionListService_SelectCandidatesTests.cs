@@ -47,6 +47,26 @@ public sealed class UnitVersionListService_SelectCandidatesTests
 	}
 
 	[Fact]
+	public void Select_ExcludesDeviceOnlyUnitAbsentFromUpdateSource()
+	{
+		UpdateVersionCandidate[] updates = [new("UpdateUnit", "2.0")];
+		MachineUnitVersion[] machineVersions =
+		[
+			new("UpdateUnit", "1.0"),
+			new("DeviceOnly", "1.0")
+		];
+
+		UnitVersionSelectionResult result = new UnitVersionListService().SelectCandidates(
+			updates,
+			machineVersions,
+			ignoreVersion: false);
+
+		Assert.Equal("UpdateUnit", Assert.Single(result.Candidates).Name);
+		Assert.DoesNotContain(result.Candidates, unit => unit.Name == "DeviceOnly");
+		Assert.Empty(result.SkippedNotOnMachine);
+	}
+
+	[Fact]
 	public void Select_IncludesMatchingVersionWhenVersionCheckIsIgnored()
 	{
 		UpdateVersionCandidate[] updates = [new("Same", "1.0")];

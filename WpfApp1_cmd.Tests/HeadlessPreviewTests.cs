@@ -7,6 +7,83 @@ namespace WpfApp1_cmd.Tests;
 public sealed class HeadlessPreviewTests
 {
     [Theory]
+    [InlineData("io")]
+    [InlineData("access")]
+    [InlineData("argument")]
+    public async Task ExecutePlanRejectsResolverFailureBeforeConnecting(string failure)
+    {
+        var temp = Directory.CreateTempSubdirectory("headless-resolver-failure-");
+        try
+        {
+            string peripheral = Path.Combine(temp.FullName, WpfApp1_cmd.Define.MC_PERIPHERAL_PATH);
+            Directory.CreateDirectory(peripheral);
+            File.WriteAllText(Path.Combine(peripheral, WpfApp1_cmd.Define.UPDATE_INFO_FILE),
+                "[First]\nVersion=1\nPath=/first.bin\n[Second]\nVersion=1\nPath=/second.bin\n");
+            File.WriteAllText(Path.Combine(temp.FullName, "first.bin"), "first");
+            File.WriteAllText(Path.Combine(temp.FullName, "second.bin"), "second");
+            string backup = Path.Combine(temp.FullName, "backup");
+            var options = HeadlessOptions.Parse(
+                ["--execute", "--line=L1", "--machine=all", "--module=all",
+                 $"--dataFolder={temp.FullName}", $"--backup={backup}"]);
+            var log = new List<string>();
+            int calls = 0;
+            HeadlessPreviewException error = await Assert.ThrowsAsync<HeadlessPreviewException>(() =>
+                HeadlessPreview.RunAsync(options, log.Add, CancellationToken.None, resolveUnitGroup: _ =>
+                {
+                    if (++calls == 1)
+                        return "Group";
+                    throw failure switch
+                    {
+                        "io" => new IOException("resolver failed"),
+                        "access" => new UnauthorizedAccessException("resolver failed"),
+                        "argument" => new ArgumentException("resolver failed"),
+                        _ => new InvalidOperationException("Unknown test failure.")
+                    };
+                }));
+
+            Assert.Equal(2, calls);
+            Assert.Contains("Could not read the local UpdateCommon.inf", error.Message);
+            Assert.Empty(log);
+            Assert.False(Directory.Exists(backup));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreviewRejectsMissingOrUnreadableUpdateInfBeforeConnecting(bool lockInf)
+    {
+        var temp = Directory.CreateTempSubdirectory("headless-invalid-inf-");
+        try
+        {
+            string peripheral = Path.Combine(temp.FullName, WpfApp1_cmd.Define.MC_PERIPHERAL_PATH);
+            Directory.CreateDirectory(peripheral);
+            string path = Path.Combine(peripheral, WpfApp1_cmd.Define.UPDATE_INFO_FILE);
+            if (lockInf)
+                File.WriteAllText(path, "[Unit]\nVersion=2\nPath=/a.bin\n");
+            using FileStream? locked = lockInf
+                ? new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                : null;
+            var options = HeadlessOptions.Parse(
+                ["--dry-run", "--line=L1", "--machine=all", "--module=all", $"--dataFolder={temp.FullName}"]);
+            var log = new List<string>();
+            HeadlessPreviewException error = await Assert.ThrowsAsync<HeadlessPreviewException>(() =>
+                HeadlessPreview.RunAsync(options, log.Add, CancellationToken.None));
+
+            Assert.Contains("Could not read the local UpdateCommon.inf", error.Message);
+            Assert.DoesNotContain(log, line => line.Contains("[Preview] Target modules", StringComparison.Ordinal));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("n", "Y")]
     [InlineData("nO", " YeS ")]
     public async Task UnitStepPromptsAfterDisplayingGroupAndSkipsOnlyRejectedGroup(string no, string yes)
@@ -85,7 +162,7 @@ public sealed class HeadlessPreviewTests
     {
         var module = new HeadlessModule("Line", "Machine", "Module", "Type", "address", 1);
         var plan = new HeadlessTransferPlan("Data",
-            [new(new("Line", "LCU", 1), module, [], new([], []))]);
+            [new(new("Line", "LCU", 1), module, [], new([], []), [])]);
         var events = new List<string>();
         bool result = await HeadlessTransferStart.ExecuteAsync(plan, (approved, _) =>
         {
@@ -260,7 +337,8 @@ public sealed class HeadlessPreviewTests
                 [new("A", "a.bin", null, "1", "2"), new("B", "b.bin", null, "1", "2")],
                 temp.FullName, "/MCFiles");
             string[] installed = ["[A]", "Version=1", "Path=a.bin", "[B]", "Version=1", "Path=b.bin"];
-            var plan = new HeadlessModulePlan(new("Line", "LCU", 1), module, installed, transfer);
+            var plan = new HeadlessModulePlan(new("Line", "LCU", 1), module, installed, transfer,
+                [new("A", "1"), new("B", "1")]);
             var gateways = new ModuleGateways(secondTransferFails, inspectionFails, deploymentFails);
             var output = new List<string>();
             Task Execute() => HeadlessTransfer.ExecuteModuleAsync(plan, temp.FullName, new("user", "pass"),
@@ -300,12 +378,78 @@ public sealed class HeadlessPreviewTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false, "UpdateCommon.inf upload failed")]
+    [InlineData(false, true, "UpdateCommon.inf inspection failed")]
+    public async Task LiveModuleRejectsInfUploadOrInspectionDownloadFailure(
+        bool uploadFails, bool downloadFails, string expectedMessage)
+    {
+        var temp = Directory.CreateTempSubdirectory("headless-inf-failure-");
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            File.WriteAllText(Path.Combine(temp.FullName, "a.bin"), "payload");
+            var transfer = new ModuleUpdateService().BuildTransferPreparation(
+                [new("First", [new("A", Path.Combine(temp.FullName, "a.bin"), null)])],
+                [new("A", "a.bin", null, "1", "2")], temp.FullName, "/MCFiles");
+            var plan = new HeadlessModulePlan(new("Line", "LCU", 1),
+                new("Line", "Machine", "Module", "Type", "127.0.0.1", 1),
+                ["[A]", "Version=1", "Path=a.bin"], transfer, [new("A", "1")]);
+            var gateway = new ModuleGateways(false, false, uploadFails) { InfDownloadFails = downloadFails };
+
+            var exception = await Assert.ThrowsAsync<HeadlessTransferException>(() => HeadlessTransfer.ExecuteModuleAsync(
+                plan, temp.FullName, new("user", "pass"), true, gateway, gateway, gateway,
+                _ => { gateway.Events.Add("clear"); return Task.CompletedTask; }, _ => { }, CancellationToken.None));
+
+            Assert.Contains(expectedMessage, exception.Message);
+            Assert.Equal(["send", "inspect", "deploy", "inspect-inf"], gateway.Events);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("[B]\r\nVersion=1", "[B]\r\nVersion=9", "version mismatch: B")]
+    [InlineData("[B]\r\nVersion=1", "[Removed]\r\nVersion=1", "missing section: B")]
+    [InlineData("[A]\r\nVersion=2", "[Removed]\r\nVersion=2", "missing section: A")]
+    public async Task LiveModuleRejectsChangedOrMissingInstalledSections(string original, string replacement, string diagnostic)
+    {
+        var temp = Directory.CreateTempSubdirectory("headless-inf-test-");
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            File.WriteAllText(Path.Combine(temp.FullName, "a.bin"), "payload");
+            var module = new HeadlessModule("Line", "Machine", "Module", "Type", "127.0.0.1", 1);
+            var transfer = new ModuleUpdateService().BuildTransferPreparation(
+                [new("First", [new("A", Path.Combine(temp.FullName, "a.bin"), null)])],
+                [new("A", "a.bin", null, "1", "2")], temp.FullName, "/MCFiles");
+            var plan = new HeadlessModulePlan(new("Line", "LCU", 1), module,
+                ["[A]", "Version=1", "Path=a.bin", "[B]", "Version=1"], transfer,
+                [new("A", "1"), new("B", "1")]);
+            var gateways = new ModuleGateways(false, false, false) { InfReplacement = (original, replacement) };
+            var output = new List<string>();
+            await Assert.ThrowsAsync<HeadlessTransferException>(() => HeadlessTransfer.ExecuteModuleAsync(
+                plan, temp.FullName, new("user", "pass"), true, gateways, gateways, gateways,
+                _ => { gateways.Events.Add("clear"); return Task.CompletedTask; }, output.Add, CancellationToken.None));
+            Assert.Contains(output, line => line.Contains(diagnostic, StringComparison.Ordinal));
+            Assert.DoesNotContain("clear", gateways.Events);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
     private sealed class ModuleGateways(bool secondTransferFails, bool inspectionFails, bool deploymentFails) :
         IPostMcFileTransferGateway, IModuleTransferInspectionGateway, IUpdateCommonDeploymentGateway
     {
         public List<string> SentPaths { get; } = [];
         public List<string> Events { get; } = [];
         public string? Inf { get; private set; }
+        public (string Original, string Replacement)? InfReplacement { get; init; }
+        public bool InfDownloadFails { get; init; }
 
         public Task<string> SendAsync(PostMcFileTransferRequest request, CancellationToken token)
         {
@@ -338,9 +482,13 @@ public sealed class HeadlessPreviewTests
             string lcuRelativePath, string localDirectory, CancellationToken token)
         {
             Events.Add("inspect-inf");
+            if (InfDownloadFails)
+                return Task.FromResult(false);
             string path = Path.Combine(localDirectory, machineRelativePath);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, Inf);
+            File.WriteAllText(path, InfReplacement is { } replacement
+                ? Inf!.Replace(replacement.Original, replacement.Replacement, StringComparison.Ordinal)
+                : Inf);
             return Task.FromResult(true);
         }
     }

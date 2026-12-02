@@ -239,6 +239,8 @@
                                 </CheckBox>
                                 <!-- 更新できないユニットはチェックボックスの代わりにアイコンを表示(禁止=鍵、ファイルなし=ファイル警告) -->
                                 <materialDesign:PackIcon Width="20" Height="20"
+                                    AutomationProperties.AutomationId="UnitStatus"
+                                    AutomationProperties.Name="{Binding UpdateStatus}"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
                                     Foreground="Gray" Background="Transparent"
                                     ToolTip="{Binding UpdateStatus}">
@@ -282,14 +284,22 @@
 
                     <materialDesign:DataGridTextColumn
                         EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource CenteredDataGridTextColumnStyle}"
                         Header="PreviousVersion" FontSize="14" FontFamily="Arial" Width="180" MinWidth="180" Binding="{Binding CurVersion}" IsReadOnly="True">
+                        <materialDesign:DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource CenteredDataGridTextColumnStyle}">
+                                <Setter Property="AutomationProperties.AutomationId" Value="UnitPreviousVersion" />
+                            </Style>
+                        </materialDesign:DataGridTextColumn.ElementStyle>
                     </materialDesign:DataGridTextColumn>
 
                     <materialDesign:DataGridTextColumn
                         EditingElementStyle="{StaticResource MaterialDesignDataGridTextColumnPopupEditingStyle}"
-                        ElementStyle="{StaticResource CenteredDataGridTextColumnStyle}"
                         Header="UpdateVersion" FontSize="14" FontFamily="Arial" Width="180" MinWidth="180" Binding="{Binding NewVersion}" IsReadOnly="True">
+                        <materialDesign:DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource CenteredDataGridTextColumnStyle}">
+                                <Setter Property="AutomationProperties.AutomationId" Value="UnitUpdateVersion" />
+                            </Style>
+                        </materialDesign:DataGridTextColumn.ElementStyle>
                     </materialDesign:DataGridTextColumn>
 
                     <DataGridTemplateColumn Header="Run" Width="132" MinWidth="132">

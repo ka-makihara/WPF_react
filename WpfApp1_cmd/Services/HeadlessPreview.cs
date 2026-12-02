@@ -12,7 +12,7 @@ internal sealed class HeadlessPreviewQuitException() : OperationCanceledExceptio
 internal sealed record HeadlessModule(string Line, string Machine, string Module, string MachineType, string IpAddress, int Position);
 internal sealed record HeadlessModulePlan(
     NeximLcuTarget Lcu, HeadlessModule Module, IReadOnlyList<string> InstalledInfLines,
-    ModuleUpdateTransferPreparation Transfer)
+    ModuleUpdateTransferPreparation Transfer, IReadOnlyList<UpdateCommonVersionUnit> InstalledVersions)
 {
     public IReadOnlyList<UpdateCommonPathEntry> InstalledPaths { get; init; } = [];
 }
@@ -22,7 +22,8 @@ internal static class HeadlessPreview
 {
     public static async Task<HeadlessTransferPlan> RunAsync(
         HeadlessOptions options, Action<string> log, CancellationToken cancellationToken,
-        Func<string, CancellationToken, Task<string?>>? readAnswer = null)
+        Func<string, CancellationToken, Task<string?>>? readAnswer = null,
+        Func<string, string?>? resolveUnitGroup = null)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         if (options.Get("config") is string config && !File.Exists(config))
@@ -33,7 +34,7 @@ internal static class HeadlessPreview
         var dataService = new UpdateDataLoadService();
         var definitions = dataService.BuildPathGroupDefinitions(
             Config.CreateUpdatePathGroupInputs(cancellationToken), cancellationToken);
-        var data = dataService.Load(inf, folder, definitions, cancellationToken);
+        var data = dataService.Load(inf, folder, definitions, resolveUnitGroup, cancellationToken);
         if (!data.UpdateCommonExists || data.ReadError != null)
             throw new HeadlessPreviewException("Could not read the local UpdateCommon.inf. Use an extracted update data folder.");
 
@@ -138,7 +139,8 @@ internal static class HeadlessPreview
                         unit.Name, unit.Path, unit.FuserPath, unit.CurrentVersion, unit.NewVersion, unit.Attribute)).ToArray();
                     var transfer = moduleService.BuildTransferPreparation(
                         accepted, updateVersions, folder, Define.LCU_ROOT_PATH.Replace('\\', '/'), cancellationToken);
-                    acceptedModules.Add(new(target, module, installed.Lines, transfer)
+                    acceptedModules.Add(new(target, module, installed.Lines, transfer,
+                        UpdateCommonService.CaptureVersions(installed.Parser))
                     {
                         InstalledPaths = options.Execute && options.Get("backup") != null
                             ? installed.Parser.GetPathList().Select(path => new UpdateCommonPathEntry(

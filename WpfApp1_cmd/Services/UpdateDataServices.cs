@@ -539,6 +539,46 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 
 	#region 6. 配置後の検証
 
+	public static UpdateCommonVersionUnit[] CaptureVersions(IniFileParser parser)
+	{
+		ArgumentNullException.ThrowIfNull(parser);
+		return parser.SectionCount()
+			.Select(section => new UpdateCommonVersionUnit(section, parser.GetValue(section, "Version")))
+			.ToArray();
+	}
+
+	public static UpdateCommonVersionUnit[] CreateExpectedVersions(
+		IReadOnlyList<UpdateCommonVersionUnit> installed,
+		IReadOnlyList<ModuleUpdateVersion> transferred)
+	{
+		ArgumentNullException.ThrowIfNull(installed);
+		ArgumentNullException.ThrowIfNull(transferred);
+		Dictionary<string, UpdateCommonVersionUnit> expected = new(StringComparer.Ordinal);
+		foreach (UpdateCommonVersionUnit unit in installed)
+			expected.TryAdd(unit.Name, unit);
+		HashSet<string> updated = new(StringComparer.Ordinal);
+		foreach (ModuleUpdateVersion unit in transferred)
+			if (unit.Name is string name && updated.Add(name))
+				expected[name] = new UpdateCommonVersionUnit(name, unit.NewVersion);
+		return expected.Values.ToArray();
+	}
+
+	public static string[] MissingExpectedSections(
+		UpdateCommonVersionInspectionResult result, IReadOnlyList<UpdateCommonVersionUnit> expected)
+	{
+		ArgumentNullException.ThrowIfNull(result);
+		ArgumentNullException.ThrowIfNull(expected);
+		HashSet<string> sections = new(result.Entries.Select(entry => entry.Section), StringComparer.Ordinal);
+		return expected.Where(unit => !sections.Contains(unit.Name)).Select(unit => unit.Name).ToArray();
+	}
+
+	public static bool VersionsMatch(
+		UpdateCommonVersionInspectionResult? result, IReadOnlyList<UpdateCommonVersionUnit> expected) =>
+		result is { FileExists: true, ReadError: null } &&
+		!result.Entries.Any(entry => entry.Status == UpdateCommonVersionStatus.Mismatched) &&
+		expected.All(unit => result.Entries.Any(entry =>
+			entry.Section == unit.Name && entry.Status == UpdateCommonVersionStatus.Matched));
+
 	/// <summary>
 	/// UpdateCommon.inf の各セクションの Version を、検証対象ユニットの期待バージョンと比較する。
 	/// 同名ユニットが複数ある場合は先頭のものを採用する。
@@ -806,6 +846,14 @@ public sealed class UpdateDataLoadService
 		string dataFolder,
 		IReadOnlyList<UpdatePathGroupDefinition> unitLinks,
 		CancellationToken cancellationToken = default)
+		=> Load(updateCommonPath, dataFolder, unitLinks, null, cancellationToken);
+
+	internal UpdateDataLoadResult Load(
+		string updateCommonPath,
+		string dataFolder,
+		IReadOnlyList<UpdatePathGroupDefinition> unitLinks,
+		Func<string, string?>? resolveUnitGroup,
+		CancellationToken cancellationToken)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(updateCommonPath);
 		ArgumentException.ThrowIfNullOrWhiteSpace(dataFolder);
@@ -823,7 +871,7 @@ public sealed class UpdateDataLoadService
 		UpdateCommonInfoReadResult info = ReadUpdateCommon(
 			updateCommonPath,
 			dataFolder,
-			unit => unitGroupsByComponent.GetValueOrDefault(unit),
+			resolveUnitGroup ?? (unit => unitGroupsByComponent.GetValueOrDefault(unit)),
 			cancellationToken);
 		cancellationToken.ThrowIfCancellationRequested();
 		if (info.ErrorMessage != null)

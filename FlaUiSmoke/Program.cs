@@ -25,8 +25,26 @@ internal static class Program
 				return RunTest();
 			if (args.Length == 4 && args[0] == "--actual-tree")
 				return ActualTreeInspection.Run(args[1], args[2], args[3]);
+			if (args.Length == 4 && args[0] == "--actual-treefailure")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectLineFailure: true);
+			if (args.Length == 4 && args[0] == "--actual-machinesupport")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectUnsupportedMachine: true);
+			if (args.Length == 4 && args[0] is "--actual-datamissing" or "--actual-datalocked")
+				return ActualTreeInspection.RunDataFailure(args[1], args[2], args[3], args[0] == "--actual-datalocked");
+			if (args.Length == 4 && args[0] == "--actual-refreshfailure")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectRefreshFailure: true);
+			if (args.Length == 4 && args[0] == "--actual-refreshexception")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectRefreshFailure: true, inspectRefreshException: true);
+			if (args.Length == 4 && args[0] == "--actual-folder")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectFolder: true);
 			if (args.Length == 4 && args[0] == "--actual-modules")
 				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectModules: true);
+			if (args.Length == 4 && args[0] == "--actual-versions")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectVersions: true);
+			if (args.Length == 4 && args[0] == "--actual-versionfailure")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectVersionFailure: true);
+			if (args.Length == 4 && args[0] == "--actual-versionfallback")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectVersionFailure: true, inspectVersionFallback: true);
 			if (args.Length == 4 && args[0] == "--actual-units")
 				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectUnits: true);
 			if (args.Length == 4 && args[0] == "--actual-parents")
@@ -35,9 +53,40 @@ internal static class Program
 				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectConfirmation: true);
 			if (args.Length == 4 && args[0] == "--actual-backupfailure")
 				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectBackupFailure: true);
+			if (args.Length == 4 && args[0] == "--actual-backupfailuresecond")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectBackupFailure: true, inspectBackupFailureSecond: true);
+			if (args.Length == 4 && args[0] == "--actual-backupfolderfailure")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectBackupFailure: true, inspectBackupFailureSecond: true, inspectBackupFolderFailure: true);
+			if (args.Length == 4 && args[0] == "--actual-backupcancel")
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectBackupCancel: true);
+			if (args.Length == 6 && args[0] == "--actual-live-transfer"
+				&& Environment.GetEnvironmentVariable("PERIPHERAL_LIVE_TEST") == "1")
+				return ActualTreeInspection.Run(args[1], args[2], args[3],
+					liveDataFolder: args[4], liveBackupFolder: args[5]);
+			if (args.Length == 6 && args[0] == "--actual-live-mismatch"
+				&& Environment.GetEnvironmentVariable("PERIPHERAL_LIVE_TEST") == "1")
+				return ActualTreeInspection.Run(args[1], args[2], args[3],
+					liveDataFolder: args[4], liveBackupFolder: args[5], inspectLiveMismatch: true);
+			if (args.Length == 6 && (args[0] is "--actual-live-virtual" or "--actual-live-virtual-inf-mismatch" or "--actual-live-virtual-cancel"
+				or "--actual-live-virtual-progress" or "--actual-live-virtual-path-change" or "--actual-live-virtual-file-mismatch"
+				or "--actual-live-virtual-path-mismatch")
+				&& Environment.GetEnvironmentVariable("PERIPHERAL_LIVE_TEST") == "1")
+				return ActualTreeInspection.Run(args[1], args[2], args[3],
+					liveDataFolder: args[4], liveBackupFolder: args[5],
+					inspectLiveVirtual: true, inspectVirtualInfMismatch: args[0] == "--actual-live-virtual-inf-mismatch",
+					inspectVirtualCancel: args[0] == "--actual-live-virtual-cancel",
+					inspectVirtualProgress: args[0] == "--actual-live-virtual-progress",
+					inspectVirtualPathChange: args[0] == "--actual-live-virtual-path-change",
+					inspectVirtualFileMismatch: args[0] == "--actual-live-virtual-file-mismatch",
+					inspectVirtualPathMismatch: args[0] == "--actual-live-virtual-path-mismatch");
 			if (args.Length == 4 && args[0] == "--actual-options")
 				return ActualTreeInspection.RunOptions(args[1], args[2], args[3]);
-			Console.Error.WriteLine("Usage: FlaUiSmoke.exe [--actual-tree|--actual-modules|--actual-units|--actual-parents|--actual-confirmation|--actual-backupfailure|--actual-options APP_EXE LAUNCH_SETTINGS_JSON NEW_LOG_FILE]");
+			if (args.Length == 4 && args[0] == "--actual-optionsvirtual")
+				return ActualTreeInspection.RunOptions(args[1], args[2], args[3], virtualFixture: true);
+			if (args.Length == 5 && args[0] == "--actual-optionsvirtual")
+				return ActualTreeInspection.RunOptions(args[1], args[2], args[3], virtualFixture: true,
+					virtualInspectionId: args[4]);
+			Console.Error.WriteLine("Usage: FlaUiSmoke.exe [--actual-tree|--actual-treefailure|--actual-machinesupport|--actual-datamissing|--actual-datalocked|--actual-refreshfailure|--actual-refreshexception|--actual-folder|--actual-modules|--actual-versions|--actual-versionfailure|--actual-versionfallback|--actual-units|--actual-parents|--actual-confirmation|--actual-backupfailure|--actual-backupfailuresecond|--actual-backupfolderfailure|--actual-backupcancel|--actual-options|--actual-optionsvirtual APP_EXE LAUNCH_SETTINGS_JSON NEW_LOG_FILE [GUI-030|GUI-031|GUI-033]]");
 			return 2;
 		}
 		catch (Exception exception)

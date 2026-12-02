@@ -1,10 +1,48 @@
 using WpfApp1_cmd.Services;
+using WpfLcuCtrlLib;
 using Xunit;
 
 namespace WpfApp1_cmd.Tests;
 
 public sealed class UpdateCommonService_InspectTests
 {
+	[Theory]
+	[InlineData("[A]\nVersion=2\n[B]\nVersion=1\n[New]\nVersion=3\n", true)]
+	[InlineData("[A]\nVersion=2\n[B]\nVersion=9\n[New]\nVersion=3\n", false)]
+	[InlineData("[B]\nVersion=1\n[New]\nVersion=3\n", false)]
+	[InlineData("[A]\nVersion=2\n[New]\nVersion=3\n", false)]
+	[InlineData("[A]\nVersion=2\n[B]\nVersion=1\n", false)]
+	public void TransferInspectionChecksInstalledAndNewSections(string actual, bool expectedMatch)
+	{
+		string root = CreateTemporaryDirectory();
+		try
+		{
+			string installedPath = Path.Combine(root, "installed.inf");
+			string actualPath = Path.Combine(root, "actual.inf");
+			File.WriteAllText(installedPath, "[A]\nVersion=1\n[B]\nVersion=1\n");
+			File.WriteAllText(actualPath, actual);
+			var installed = UpdateCommonService.CaptureVersions(new IniFileParser(installedPath));
+			var expected = UpdateCommonService.CreateExpectedVersions(installed,
+				[new("A", "a", null, "1", "2"), new("New", "new", null, null, "3")]);
+			var result = new UpdateCommonService().Inspect(actualPath, expected);
+
+			Assert.Equal(expectedMatch, UpdateCommonService.VersionsMatch(result, expected));
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void TransferInspectionRejectsMissingOrUnreadableInf()
+	{
+		var expected = new[] { new UpdateCommonVersionUnit("A", "1") };
+		Assert.False(UpdateCommonService.VersionsMatch(null, expected));
+		Assert.False(UpdateCommonService.VersionsMatch(new(false, null, []), expected));
+		Assert.False(UpdateCommonService.VersionsMatch(new(true, "read error", []), expected));
+	}
+
 	[Fact]
 	public void Inspect_ClassifiesVersionMatchesMismatchesAndUnknownUnits()
 	{

@@ -16,12 +16,23 @@ public sealed class TransferCompletionResultPresenterTests
 			"Information",
 			"Success",
 			"Fail",
-			"Transfer details");
+			"Transfer details",
+			true);
 
 		Assert.Equal("Information", presentation.DialogTitle);
 		Assert.Equal("Success=3", presentation.SuccessMessage);
 		Assert.Equal("Fail=2", presentation.FailureMessage);
 		Assert.Equal("Transfer details", presentation.InformationMessage);
+	}
+
+	[Theory]
+	[InlineData(true, 0, "Fail=0")]
+	[InlineData(false, 0, "Fail=1")]
+	[InlineData(false, 2, "Fail=2")]
+	public void Create_ReportsFailureWhenOverallTransferFails(bool succeeded, int failures, string expected)
+	{
+		var result = _presenter.Create(2, failures, "Information", "Success", "Fail", "Details", succeeded);
+		Assert.Equal(expected, result.FailureMessage);
 	}
 
 	[Theory]
@@ -44,6 +55,7 @@ public sealed class TransferCompletionResultPresenterTests
 			"Information",
 			"Success",
 			"Fail",
-			"Transfer details"));
+			"Transfer details",
+			true));
 	}
 }

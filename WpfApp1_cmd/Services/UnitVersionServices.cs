@@ -609,7 +609,8 @@ public sealed class UnitVersionListService
 			request.UpdateVersions,
 			currentVersionsByName,
 			request.IgnoreVersion,
-			cancellationToken);
+			cancellationToken,
+			machineUnitsByName);
 		IReadOnlyDictionary<string, UnitVersionGroupDefinition> groupsByComponent =
 			CreateGroupIndex(request.Groups, cancellationToken);
 		List<UnitVersionPreparationItem> preparedItems = [];
@@ -732,7 +733,7 @@ public sealed class UnitVersionListService
 	}
 
 	/// <summary>
-	///  2. アップデートデータ側と装置側でバージョンが異なるユニットを候補として抽出する。
+	///  2. アップデートデータ側と装置側でバージョンまたはパスが異なるユニットを候補として抽出する。
 	///  装置側に存在しないユニットも一覧に含める。ignoreVersion=true なら同一バージョンも候補に含める。
 	/// </summary>
 	internal UnitVersionSelectionResult SelectCandidates(
@@ -760,7 +761,8 @@ public sealed class UnitVersionListService
 		IReadOnlyList<UpdateVersionCandidate> updateVersions,
 		IReadOnlyDictionary<string, string> currentVersions,
 		bool ignoreVersion,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyDictionary<string, UnitVersionDefinition>? machineUnits = null)
 	{
 		ArgumentNullException.ThrowIfNull(updateVersions);
 		ArgumentNullException.ThrowIfNull(currentVersions);
@@ -783,7 +785,20 @@ public sealed class UnitVersionListService
 				continue;
 			}
 
-			if (!ignoreVersion && currentVersion == update.Version)
+			bool pathsDiffer = false;
+			if (machineUnits != null
+				&& machineUnits.TryGetValue(update.Name, out UnitVersionDefinition? machineUnit))
+			{
+				string? updatePath = update.Path ?? machineUnit.Path;
+				string? updateFuserPath = update.FuserPath ?? machineUnit.FuserPath;
+				pathsDiffer =
+					!string.Equals(machineUnit.Path, updatePath, StringComparison.Ordinal)
+					|| !string.Equals(machineUnit.FuserPath, updateFuserPath, StringComparison.Ordinal);
+			}
+
+			if (!ignoreVersion
+				&& currentVersion == update.Version
+				&& !pathsDiffer)
 			{
 				skippedSameVersion.Add(update);
 				continue;

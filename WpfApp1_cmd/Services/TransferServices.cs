@@ -632,7 +632,8 @@ public sealed class TransferCompletionResultPresenter
 		string dialogTitle,
 		string successLabel,
 		string failureLabel,
-		string informationMessage)
+		string informationMessage,
+		bool transferSucceeded)
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative(successCount);
 		ArgumentOutOfRangeException.ThrowIfNegative(failureCount);
@@ -644,7 +645,7 @@ public sealed class TransferCompletionResultPresenter
 		return new(
 			dialogTitle,
 			$"{successLabel}={successCount}",
-			$"{failureLabel}={failureCount}",
+			$"{failureLabel}={(transferSucceeded ? failureCount : Math.Max(1, failureCount))}",
 			informationMessage);
 	}
 

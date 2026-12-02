@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="GuiFaultTransferClient.cs" />
+    <Compile Remove="GuiLineInfoFaultGateway.cs" />
     <Page Include="..\WpfApp1_cmd\LogListBox.xaml" Link="LogListBox.xaml" />
     <Compile Include="..\WpfApp1_cmd\LogListBox.xaml.cs" Link="LogListBox.xaml.cs" />
     <Compile Include="..\WpfApp1_cmd\Models\LogLineCollection.cs" Link="LogLineCollection.cs" />

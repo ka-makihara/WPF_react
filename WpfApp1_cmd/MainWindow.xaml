@@ -40,12 +40,12 @@
         <converter:ErrorCodeToFontStyleConverter x:Key="ErrorCodeToFontStyleConverter" />
 
         <ContextMenu x:Key="LineContextMenu">
-            <MenuItem Header="ライン情報取得"
+            <MenuItem Header="ライン情報取得" AutomationProperties.AutomationId="RefreshLineInformation"
                       Command="{Binding Path=PlacementTarget.Tag.GetLineInfoCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
                       CommandParameter="{Binding Path=PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"/>
         </ContextMenu>
         <ContextMenu x:Key="ModuleContextMenu">
-            <MenuItem Header="ユニット情報の取得"
+            <MenuItem Header="ユニット情報の取得" AutomationProperties.AutomationId="RefreshModuleInformation"
                       Command="{Binding Path=PlacementTarget.Tag.GetModuleUnitInfoCommand, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"
                       CommandParameter="{Binding Path=PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType={x:Type ContextMenu}}}"/>
         </ContextMenu>
@@ -145,7 +145,7 @@
             </StatusBarItem>
         </StatusBar>
         <Menu IsMainMenu="True" Grid.ColumnSpan="2" >
-            <MenuItem Header="{x:Static resources:Resource.MENU_File}" Visibility="{Binding IsFileMenuEnabled, Converter={StaticResource BoolToVisible}}">
+            <MenuItem AutomationProperties.AutomationId="FileMenu" Header="{x:Static resources:Resource.MENU_File}" Visibility="{Binding IsFileMenuEnabled, Converter={StaticResource BoolToVisible}}">
                 <MenuItem AutomationProperties.AutomationId="ReadUpdateDataMenuItem"
                           Header="{x:Static resources:Resource.MENU_ReadUpdateData}"
                           Icon="{materialDesign:PackIcon Kind=PresentOpen}" Command="{Binding FileOpenCommand}" />
@@ -253,7 +253,9 @@
                                     </i:EventTrigger>
                                 </i:Interaction.Triggers>
                             </TextBlock>
-                                <materialDesign:PackIcon Kind="{Binding IconKind}" Width="20" Height="20" Margin="5,0,0,0" 
+                                <materialDesign:PackIcon AutomationProperties.AutomationId="TreeItemStatus"
+                                                     AutomationProperties.Name="{Binding IconToolTipText}"
+                                                     Kind="{Binding IconKind}" Width="20" Height="20" Margin="5,0,0,0"
                                                      Visibility="{Binding IsIconVisible, Converter={StaticResource BoolToVisible}}"
                                                      ToolTip="{Binding IconToolTipText}" />
                         </StackPanel>
