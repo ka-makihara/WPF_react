@@ -1,10 +1,41 @@
+using System.Globalization;
 using WpfApp1_cmd.Services;
+using WpfApp1_cmd.ViewModel;
 using Xunit;
 
 namespace WpfApp1_cmd.Tests;
 
 public sealed class ModuleUpdateService_LoadUpdateInfoTests
 {
+	[Theory]
+	[InlineData("ja-JP", "対象装置から UpdateCommon.inf を取得できませんでした。")]
+	[InlineData("en-US", "Could not retrieve UpdateCommon.inf from the target device.")]
+	public void MachineUpdateInfoError_UsesDistinctCodeAndLocalizedMessage(string culture, string expected)
+	{
+		CultureInfo previous = CultureInfo.CurrentUICulture;
+		try
+		{
+			CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(culture);
+			Assert.Equal("0E000004", ((int)ErrorCode.MACHINE_UPDATE_INFO_ERROR).ToString("X8"));
+			Assert.NotEqual(ErrorCode.UPDATE_DISKSPACE_ERROR, ErrorCode.MACHINE_UPDATE_INFO_ERROR);
+			Assert.Equal(expected, ErrorInfo.GetErrMessage(ErrorCode.MACHINE_UPDATE_INFO_ERROR));
+		}
+		finally
+		{
+			CultureInfo.CurrentUICulture = previous;
+		}
+	}
+
+	[Fact]
+	public void MachineUpdateInfoTransferError_RecognizesCommunicationFailuresButNotProgrammingErrors()
+	{
+		Assert.True(MainWindowViewModel.IsMachineUpdateInfoTransferError(new IOException("download failed")));
+		Assert.True(MainWindowViewModel.IsMachineUpdateInfoTransferError(new AggregateException(
+			new IOException("SFTP failed"), new HttpRequestException("FTP failed"))));
+		Assert.False(MainWindowViewModel.IsMachineUpdateInfoTransferError(new AggregateException(
+			new IOException("download failed"), new InvalidOperationException("unexpected failure"))));
+	}
+
 	[Fact]
 	public async Task LoadAsync_SkipsDownloadWhenInfoIsAlreadyAvailable()
 	{

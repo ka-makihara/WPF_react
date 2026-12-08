@@ -63,6 +63,20 @@ public sealed class ModuleBackupService_UpdatePathTests
 	}
 
 	[Fact]
+	public void SelectOverwrittenPaths_MatchesLegacyAndCurrentPeripheralPaths()
+	{
+		var result = new ModuleBackupService().SelectOverwrittenPaths(
+			[new("Unit", @"/Fuji/System3/Program/Peripheral/unit.bin",
+				@"/System3/Program/Peripheral/unit.fus")],
+			[@"\System3\Program\Peripheral\unit.bin",
+				@"\Fuji\System3\Program\Peripheral\unit.fus"]);
+
+		UpdateCommonPathEntry entry = Assert.Single(result);
+		Assert.Equal("/System3/Program/Peripheral/unit.bin", entry.Path);
+		Assert.Equal("/System3/Program/Peripheral/unit.fus", entry.FuserPath);
+	}
+
+	[Fact]
 	public void SelectOverwrittenPaths_ThrowsWhenCancellationIsRequested()
 	{
 		using CancellationTokenSource cancellation = new();

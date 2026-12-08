@@ -270,11 +270,11 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 			}
 			if (!hasPath)
 			{
-				result.Add("Path=" + current.Path);
+				result.Add("Path=" + MachinePath.ToMachinePath(current.Path));
 			}
 			if (!hasFuserPath && !string.IsNullOrEmpty(current.FuserPath))
 			{
-				result.Add("FuserPath=" + current.FuserPath);
+				result.Add("FuserPath=" + MachinePath.ToMachinePath(current.FuserPath));
 			}
 		}
 
@@ -295,12 +295,12 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 			string key = separator >= 0 ? line[..separator].Trim() : "";
 			if (current != null && key.Equals("Path", StringComparison.OrdinalIgnoreCase))
 			{
-				result.Add(line[..(separator + 1)] + current.Path);
+				result.Add(line[..(separator + 1)] + MachinePath.ToMachinePath(current.Path));
 				hasPath = true;
 			}
 			else if (current != null && key.Equals("FuserPath", StringComparison.OrdinalIgnoreCase))
 			{
-				result.Add(line[..(separator + 1)] + current.FuserPath);
+				result.Add(line[..(separator + 1)] + MachinePath.ToMachinePath(current.FuserPath));
 				hasFuserPath = true;
 			}
 			else
@@ -319,10 +319,10 @@ public sealed class UpdateCommonService(Func<DateTime>? getCurrentTime = null)
 			result.Add($"[{name}]");
 			result.Add($"Attribute={update.Attribute}");
 			result.Add("Version=" + update.NewVersion);
-			result.Add("Path=" + update.Path);
+			result.Add("Path=" + MachinePath.ToMachinePath(update.Path));
 			if (!string.IsNullOrEmpty(update.FuserPath))
 			{
-				result.Add("FuserPath=" + update.FuserPath);
+				result.Add("FuserPath=" + MachinePath.ToMachinePath(update.FuserPath));
 			}
 		}
 		cancellationToken.ThrowIfCancellationRequested();

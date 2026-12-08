@@ -88,7 +88,8 @@ public sealed class LogLine(string text)
 			categories |= LogCategory.Warning;
 		}
 
-		if (line.Contains("[FTP]", StringComparison.OrdinalIgnoreCase))
+		if (line.Contains("[FTP]", StringComparison.OrdinalIgnoreCase)
+			|| line.Contains("[SFTP]", StringComparison.OrdinalIgnoreCase))
 		{
 			categories |= LogCategory.Ftp;
 		}
@@ -124,7 +125,8 @@ public sealed class LogLine(string text)
 			return "App.Log.InfoBrush";
 		}
 
-		if (line.StartsWith("[FTP]", StringComparison.OrdinalIgnoreCase))
+		if (line.StartsWith("[FTP]", StringComparison.OrdinalIgnoreCase)
+			|| line.StartsWith("[SFTP]", StringComparison.OrdinalIgnoreCase))
 		{
 			return "App.Log.FtpBrush";
 		}

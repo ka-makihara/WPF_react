@@ -1,4 +1,5 @@
 using WpfApp1_cmd.Models;
+using WpfApp1_cmd.ViewModel;
 using Xunit;
 
 namespace WpfApp1_cmd.Tests;
@@ -91,7 +92,20 @@ public sealed class LogLineCollectionTests
 	}
 
 	[Theory]
+	[InlineData("FTP upload file started", "[FTP] 2026-12-07 14:30:00.123 upload file started")]
+	[InlineData("SFTP connect to host started", "[SFTP] 2026-12-07 14:30:00.123 connect to host started")]
+	[InlineData("HTTP GET /lines started", "[LCU] 2026-12-07 14:30:00.123 HTTP GET /lines started")]
+	[InlineData("Unexpected communication message", "[INFO] 2026-12-07 14:30:00.123 Unexpected communication message")]
+	public void FormatCommunicationLog_UsesRecognizedLogCategories(string message, string expected)
+	{
+		DateTime timestamp = new(2026, 12, 7, 14, 30, 0, 123);
+
+		Assert.Equal(expected, MainWindowViewModel.FormatCommunicationLog(message, timestamp));
+	}
+
+	[Theory]
 	[InlineData("[FTP] connected", "App.Log.FtpBrush")]
+	[InlineData("[SFTP] connected", "App.Log.FtpBrush")]
 	[InlineData("[INFO] loaded", "App.Log.InfoBrush")]
 	[InlineData("[LCU] HTTP GET /lines", "App.Log.LcuBrush")]
 	[InlineData("[Transfer] started", "App.Log.TransferBrush")]
@@ -99,5 +113,16 @@ public sealed class LogLineCollectionTests
 	public void GetBrushResourceKey_UsesExplicitCategoryColors(string line, string expectedResource)
 	{
 		Assert.Equal(expectedResource, LogLine.GetBrushResourceKey(line));
+	}
+
+	[Fact]
+	public void SftpCommunicationLog_UsesFtpLogFilter()
+	{
+		LogLine line = new(MainWindowViewModel.FormatCommunicationLog(
+			"SFTP connect to host started",
+			new DateTime(2026, 12, 7, 14, 30, 0, 123)));
+
+		Assert.True(LogLine.IsVisibleWhen(line, LogCategory.Ftp));
+		Assert.False(LogLine.IsVisibleWhen(line, LogCategory.Info));
 	}
 }

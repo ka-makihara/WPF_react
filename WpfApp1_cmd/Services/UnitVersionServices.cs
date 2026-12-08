@@ -792,8 +792,8 @@ public sealed class UnitVersionListService
 				string? updatePath = update.Path ?? machineUnit.Path;
 				string? updateFuserPath = update.FuserPath ?? machineUnit.FuserPath;
 				pathsDiffer =
-					!string.Equals(machineUnit.Path, updatePath, StringComparison.Ordinal)
-					|| !string.Equals(machineUnit.FuserPath, updateFuserPath, StringComparison.Ordinal);
+					!string.Equals(MachinePath.ToMachinePath(machineUnit.Path), MachinePath.ToMachinePath(updatePath), StringComparison.Ordinal)
+					|| !string.Equals(MachinePath.ToMachinePath(machineUnit.FuserPath), MachinePath.ToMachinePath(updateFuserPath), StringComparison.Ordinal);
 			}
 
 			if (!ignoreVersion

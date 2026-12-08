@@ -2,6 +2,24 @@ namespace WpfApp1_cmd.Services
 {
 using System.Collections.Concurrent;
 
+public static class MachinePath
+{
+	[return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(path))]
+	public static string? ToMachinePath(string? path)
+	{
+		if (string.IsNullOrEmpty(path))
+			return path;
+
+		string normalized = path.Replace('\\', '/');
+		int start = normalized.StartsWith('/') ? 1 : 0;
+		const string prefix = "Fuji/System3/Program/Peripheral/";
+		if (!normalized[start..].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+			return path;
+
+		return path[..start] + path[(start + "Fuji/".Length)..];
+	}
+}
+
 public static class DialogHostShowCoordinator
 {
 	private static readonly ConcurrentDictionary<string, SemaphoreSlim> DialogLocks =

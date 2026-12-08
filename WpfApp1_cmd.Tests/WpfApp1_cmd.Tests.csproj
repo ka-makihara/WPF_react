@@ -26,7 +26,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\WpfApp1_cmd\WpfApp1_cmd.csproj" />
+    <ProjectReference Include="..\WpfApp1_cmd\WpfApp1_cmd.csproj"
+                      AdditionalProperties="SkipMcAccountNativeReference=true" />
     <Compile Include="..\FlaUiSmoke\GuiFaultTransferClient.cs" Link="GuiFaultTransferClient.cs" />
   </ItemGroup>
 

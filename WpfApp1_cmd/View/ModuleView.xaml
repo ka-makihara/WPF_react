@@ -109,7 +109,16 @@
                         <Setter Property="AutomationProperties.AutomationId" Value="UnitRow" />
                         <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                         <Setter Property="AutomationProperties.HelpText" Value="{Binding UnitGroup}" />
-                        <Setter Property="AutomationProperties.ItemStatus" Value="{Binding IsUpdatable}" />
+                        <!-- 状態アイコン(PackIcon)はUI Automationに公開されないため、「更新可否|更新状態」を行に公開する
+                             (DataGridの行ピアはItemTypeを公開しないためItemStatusを使用する) -->
+                        <Setter Property="AutomationProperties.ItemStatus">
+                            <Setter.Value>
+                                <MultiBinding StringFormat="{}{0}|{1}">
+                                    <Binding Path="IsUpdatable" />
+                                    <Binding Path="UpdateStatus" />
+                                </MultiBinding>
+                            </Setter.Value>
+                        </Setter>
                         <Setter Property="Background" Value="Transparent" />
                         <Setter Property="MinHeight" Value="0" />
                         <Setter Property="FontSize" Value="16" />

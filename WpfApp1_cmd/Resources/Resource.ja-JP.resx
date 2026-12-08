@@ -180,6 +180,9 @@
   <data name="Error_BACKUP_DATA_MISSMATCH" xml:space="preserve">
     <value>バックアップデータの不一致</value>
   </data>
+  <data name="Error_BACKUP_ERROR" xml:space="preserve">
+    <value>バックアップに失敗しました。</value>
+  </data>
   <data name="Error_LCU_CONNECT_ERROR" xml:space="preserve">
     <value>ライン情報が取得できません</value>
   </data>
@@ -212,6 +215,9 @@
   </data>
   <data name="Error_UPDATE_DISKSPACE_ERROR" xml:space="preserve">
     <value>アップデートに必要なディスク空き容量が不足しています</value>
+  </data>
+  <data name="Error_MACHINE_UPDATE_INFO_ERROR" xml:space="preserve">
+    <value>対象装置から UpdateCommon.inf を取得できませんでした。</value>
   </data>
   <data name="GetLineInfoError" xml:space="preserve">
     <value>ライン情報が取得できません</value>

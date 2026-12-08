@@ -72,6 +72,58 @@ public sealed class BackupDataService_SelectionTests
 	}
 
 	[Fact]
+	public void CreateCandidate_FindsLegacyBackupAndKeepsItsRoot()
+	{
+		string root = CreateTemporaryDirectory();
+		try
+		{
+			string folder = Path.Combine(root, "Fuji", "System3", "Program", "Peripheral");
+			Directory.CreateDirectory(folder);
+			string infoPath = Path.Combine(folder, "UpdateCommon.inf");
+			File.WriteAllText(infoPath, "#UpdateInfo=Line1;Machine1;Module1;20261028\n");
+
+			BackupDataCandidate? candidate = new BackupDataService().CreateCandidate(
+				root, "UpdateCommon.inf", "System3/Program/Peripheral/",
+				[new("Line1", [new("Machine1", ["Module1"])])]);
+
+			Assert.NotNull(candidate);
+			Assert.Equal(root, candidate.DataFolder);
+			Assert.Equal(infoPath, candidate.UpdateCommonPath);
+			Assert.Equal(BackupDataCandidateOutcome.BackupData, candidate.Outcome);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void CreateCandidate_UsesSelectedRootForNestedBackup()
+	{
+		string root = CreateTemporaryDirectory();
+		try
+		{
+			string folder = Path.Combine(root, "System3", "Program", "Peripheral");
+			Directory.CreateDirectory(folder);
+			string infoPath = Path.Combine(folder, "UpdateCommon.inf");
+			File.WriteAllText(infoPath, "#UpdateInfo=Line1;Machine1;Module1;20261028\n");
+
+			BackupDataCandidate? candidate = new BackupDataService().CreateCandidate(
+				root, "UpdateCommon.inf", "System3/Program/Peripheral/",
+				[new("Line1", [new("Machine1", ["Module1"])])]);
+
+			Assert.NotNull(candidate);
+			Assert.Equal(root, candidate.DataFolder);
+			Assert.Equal(infoPath, candidate.UpdateCommonPath);
+			Assert.Equal(BackupDataCandidateOutcome.BackupData, candidate.Outcome);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
 	public void Read_ParsesBackupMetadata()
 	{
 		string root = CreateTemporaryDirectory();

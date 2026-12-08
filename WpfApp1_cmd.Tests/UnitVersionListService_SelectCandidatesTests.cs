@@ -82,6 +82,24 @@ public sealed class UnitVersionListService_SelectCandidatesTests
 	}
 
 	[Fact]
+	public void Select_TreatsLegacyAndCurrentMachinePathsAsEquivalent()
+	{
+		UnitVersionSelectionResult result = new UnitVersionListService().SelectCandidates(
+			[new("Unit", "1.0", "/Fuji/System3/Program/Peripheral/unit.bin",
+				"/Fuji/System3/Program/Peripheral/unit.fus")],
+			new Dictionary<string, string> { ["Unit"] = "1.0" },
+			ignoreVersion: false,
+			machineUnits: new Dictionary<string, UnitVersionDefinition>
+			{
+				["Unit"] = new("Unit", "/System3/Program/Peripheral/unit.bin",
+					"/System3/Program/Peripheral/unit.fus", "0", "1.0")
+			});
+
+		Assert.Empty(result.Candidates);
+		Assert.Single(result.SkippedSameVersion);
+	}
+
+	[Fact]
 	public void Select_UsesCurrentVersionIndexAndSkipsMatchingVersions()
 	{
 		UpdateVersionCandidate[] updates =

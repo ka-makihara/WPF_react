@@ -180,7 +180,23 @@ public sealed class BackupDataService
 				.Replace('/', Path.DirectorySeparatorChar)
 				.TrimStart(Path.DirectorySeparatorChar),
 			updateCommonFileName);
-		return File.Exists(nestedPath) ? nestedPath : null;
+		if (File.Exists(nestedPath))
+		{
+			return nestedPath;
+		}
+
+		if (string.Equals(peripheralRelativePath.Replace('\\', '/').Trim('/'),
+			"System3/Program/Peripheral", StringComparison.OrdinalIgnoreCase))
+		{
+			string legacyPath = Path.Combine(selectedFolder, "Fuji",
+				peripheralRelativePath.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar),
+				updateCommonFileName);
+			if (File.Exists(legacyPath))
+			{
+				return legacyPath;
+			}
+		}
+		return null;
 	}
 
 	#endregion
@@ -285,7 +301,9 @@ public sealed class BackupDataService
 
 		return new BackupDataCandidate(
 			updateCommonPath,
-			GetDataFolder(updateCommonPath),
+			string.Equals(updateCommonPath, Path.Combine(selectedFolder, updateCommonFileName), StringComparison.OrdinalIgnoreCase)
+				? GetDataFolder(updateCommonPath)
+				: selectedFolder,
 			metadata,
 			target,
 			outcome);
@@ -696,7 +714,8 @@ public sealed record BackupResultPresentation(
 	string? DialogTitle,
 	string? Message,
 	string? Detail,
-	bool IsCancelled);
+	bool IsCancelled,
+	string? Information);
 
 #endregion
 
@@ -964,8 +983,8 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 			{
 				selectedPaths.Add(entry with
 				{
-					Path = pathIsTransferred ? entry.Path : "",
-					FuserPath = fuserPathIsTransferred ? entry.FuserPath : ""
+					Path = pathIsTransferred ? MachinePath.ToMachinePath(entry.Path) : "",
+					FuserPath = fuserPathIsTransferred ? MachinePath.ToMachinePath(entry.FuserPath) : ""
 				});
 			}
 		}
@@ -1009,7 +1028,7 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 	}
 
 	private static string NormalizePath(string path) =>
-		path.Replace('\\', '/').Trim('/');
+		MachinePath.ToMachinePath(path).Replace('\\', '/').Trim('/');
 
 	#endregion
 
@@ -1094,14 +1113,16 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 
 		string infoFile = Path.Combine(
 			request.BackupPath,
-			request.UpdateCommonPath
+			MachinePath.ToMachinePath(request.UpdateCommonPath)
 				.TrimStart('/', '\\')
-				.Replace('/', Path.DirectorySeparatorChar));
+				.Replace('/', Path.DirectorySeparatorChar)
+				.Replace('\\', Path.DirectorySeparatorChar));
 		string[] data = await File.ReadAllLinesAsync(
 			infoFile,
 			Encoding.GetEncoding(request.TextEncoding),
 			cancellationToken);
 		string[] filteredData = FilterUpdateCommonLines(data, request.UpdatePaths, cancellationToken);
+		CopyFilesForOriginalPaths(request.BackupPath, filteredData, cancellationToken);
 		string timestamp = (getCurrentTime?.Invoke() ?? DateTime.Now).ToString("yyyy/MM/dd HH:mm:ss");
 		string[] updatedData =
 		[
@@ -1191,6 +1212,48 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 		return filteredLines.ToArray();
 	}
 
+	private static void CopyFilesForOriginalPaths(
+		string backupPath,
+		IReadOnlyList<string> lines,
+		CancellationToken cancellationToken)
+	{
+		string root = Path.GetFullPath(backupPath);
+		HashSet<string> copiedPaths = new(StringComparer.OrdinalIgnoreCase);
+		string ResolveBackupPath(string path)
+		{
+			string fullPath = Path.GetFullPath(Path.Combine(
+				root, path.Replace('/', Path.DirectorySeparatorChar)));
+			string relative = Path.GetRelativePath(root, fullPath);
+			if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+				|| Path.IsPathRooted(relative))
+				throw new InvalidDataException($"Backup path escapes its destination: {path}");
+			return fullPath;
+		}
+
+		foreach (string line in lines)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			int separator = line.IndexOf('=');
+			if (separator < 0)
+				continue;
+			string key = line[..separator].Trim();
+			if (!key.Equals("Path", StringComparison.OrdinalIgnoreCase)
+				&& !key.Equals("FuserPath", StringComparison.OrdinalIgnoreCase))
+				continue;
+
+			string original = line[(separator + 1)..].Trim().Replace('\\', '/').Trim('/');
+			string machine = NormalizePath(original);
+			if (string.Equals(original, machine, StringComparison.OrdinalIgnoreCase)
+				|| !copiedPaths.Add(original))
+				continue;
+
+			string destination = ResolveBackupPath(original);
+			string source = ResolveBackupPath(machine);
+			Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+			File.Copy(source, destination, overwrite: true);
+		}
+	}
+
 	private static bool TryGetBackupPath(
 		string line,
 		IReadOnlySet<string> backupPaths,
@@ -1250,7 +1313,8 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 		string errorTitle,
 		string cancelledMessage,
 		string requiredMessage,
-		string? failureMessage)
+		string? failureMessage,
+		ErrorCode errorCode = ErrorCode.OK)
 	{
 		ArgumentNullException.ThrowIfNull(errorTitle);
 		ArgumentNullException.ThrowIfNull(cancelledMessage);
@@ -1258,19 +1322,21 @@ public sealed class ModuleBackupService(Func<DateTime>? getCurrentTime = null)
 
 		return outcome switch
 		{
-			BackupOutcome.Succeeded => new(false, null, null, null, false),
+			BackupOutcome.Succeeded => new(false, null, null, null, false, null),
 			BackupOutcome.Cancelled => new(
 				true,
 				errorTitle,
 				cancelledMessage,
 				failureMessage ?? requiredMessage,
-				true),
+				true,
+				null),
 			BackupOutcome.Failed => new(
 				true,
 				errorTitle,
 				requiredMessage,
 				failureMessage ?? requiredMessage,
-				false),
+				false,
+				$"ErrorCode=0x{(int)(errorCode == ErrorCode.OK ? ErrorCode.BACKUP_ERROR : errorCode):X8}"),
 			_ => throw new ArgumentOutOfRangeException(
 				nameof(outcome),
 				outcome,

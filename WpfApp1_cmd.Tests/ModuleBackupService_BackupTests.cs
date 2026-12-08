@@ -6,6 +6,41 @@ using WpfApp1_cmd.Services;
 public class ModuleBackupService_BackupTests
 {
 	[Fact]
+	public async Task BackupAsync_PreservesOriginalPathLinesAndCopiesReferencedFiles()
+	{
+		string backupPath = CreateTemporaryDirectory();
+		try
+		{
+			const string path = "/Fuji/System3/Program/Peripheral/unit.bin";
+			const string fuser = "/Fuji/System3/Program/Peripheral/unit.fus";
+			string[] original =
+			[
+				"[Unit]", $" Path = {path}  ", $"FUserPath={fuser}", "Version=1",
+				"[Other]", "Path=/Fuji/System3/Program/Peripheral/other.bin"
+			];
+			var gateway = new FakeModuleBackupGateway { SourceInf = original };
+			ModuleBackupRequest request = CreateRequest(backupPath) with
+			{
+				UpdatePaths = [path, fuser]
+			};
+
+			ModuleBackupResult result = await new ModuleBackupService()
+				.BackupAsync(request, gateway, CancellationToken.None);
+
+			Assert.Equal(ModuleBackupResult.Succeeded, result);
+			string[] lines = await File.ReadAllLinesAsync(Path.Combine(
+				backupPath, "System3", "Program", "Peripheral", "UpdateCommon.inf"));
+			Assert.Equal(original[..4], lines[1..]);
+			Assert.True(File.Exists(Path.Combine(backupPath, "Fuji", "System3", "Program", "Peripheral", "unit.bin")));
+			Assert.True(File.Exists(Path.Combine(backupPath, "Fuji", "System3", "Program", "Peripheral", "unit.fus")));
+		}
+		finally
+		{
+			Directory.Delete(backupPath, recursive: true);
+		}
+	}
+
+	[Fact]
 	public async Task BackupAsync_FiltersUnselectedReferencesWithoutModifyingSource()
 	{
 		string backupPath = CreateTemporaryDirectory();
@@ -23,12 +58,12 @@ public class ModuleBackupService_BackupTests
 
 			Assert.Equal(ModuleBackupResult.Succeeded, result);
 			Assert.Equal(
-				["Fuji/Data/unit.dat", "Fuji/System3/Program/Peripheral/UpdateCommon.inf"],
+				["Fuji/Data/unit.dat", "System3/Program/Peripheral/UpdateCommon.inf"],
 				gateway.DownloadedFiles);
 			Assert.Equal(
 				["#UpdateInfo=lcu-1;machine-1;module-1;2026/10/27 16:00:00",
 				 "[Unit]", "Version=1", "Path=Fuji/Data/unit.dat", ""],
-				await File.ReadAllLinesAsync(Path.Combine(backupPath, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf")));
+				await File.ReadAllLinesAsync(Path.Combine(backupPath, "System3", "Program", "Peripheral", "UpdateCommon.inf")));
 			Assert.Equal(
 				["[Unit]", "Version=1", "Path=Fuji/Data/unit.dat", "FuserPath=Fuji/Data/unrelated.fus", "",
 				 "[Other]", "Path=Fuji/Data/unrelated.dat"], original);
@@ -53,12 +88,12 @@ public class ModuleBackupService_BackupTests
 
 			Assert.Equal(ModuleBackupResult.Succeeded, result);
 			Assert.Equal(
-				["Fuji/Data", "Fuji/System3/Program/Peripheral"],
+				["Fuji/Data", "System3/Program/Peripheral"],
 				gateway.CreatedFolders);
 			Assert.Equal(
 				[
 					"Fuji/Data/unit.dat",
-					"Fuji/System3/Program/Peripheral/UpdateCommon.inf"
+					"System3/Program/Peripheral/UpdateCommon.inf"
 				],
 				gateway.DownloadedFiles);
 			Assert.Equal("machine-1", gateway.MachineName);
@@ -73,7 +108,6 @@ public class ModuleBackupService_BackupTests
 				],
 				await File.ReadAllLinesAsync(Path.Combine(
 					backupPath,
-					"Fuji",
 					"System3",
 					"Program",
 					"Peripheral",

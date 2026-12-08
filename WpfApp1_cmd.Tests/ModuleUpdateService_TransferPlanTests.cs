@@ -40,6 +40,17 @@ public class ModuleUpdateService_TransferPlanTests
 	}
 
 	[Fact]
+	public void Create_UsesCurrentMachinePathAndKeepsLegacyStagingPath()
+	{
+		var plan = Assert.Single(ModuleUpdateService.CreateTransferPlans(
+			[new("Control", [new("Unit", @"C:\Updates\Fuji\System3\Program\Peripheral\unit.bin", null)])],
+			@"C:\Updates", "/MCFiles"));
+
+		Assert.Equal(@"\System3\Program\Peripheral\unit.bin", Assert.Single(plan.MachineFiles));
+		Assert.Equal(@"/MCFiles\Fuji\System3\Program\Peripheral\unit.bin", Assert.Single(plan.LcuFiles));
+	}
+
+	[Fact]
 	public void Create_RejectsUnitsWithoutTransferPath()
 	{
 		Assert.Throws<ArgumentException>(() => ModuleUpdateService.CreateTransferPlans(

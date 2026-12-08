@@ -87,7 +87,7 @@ public sealed class InfBackupTransferIntegrationTests
 			Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 			string source = Path.Combine(root.FullName, "source");
 			string device = Path.Combine(root.FullName, "device");
-			WriteFixture(device, "/Fuji/System3/Program/Peripheral/UpdateCommon.inf",
+			WriteFixture(device, "/System3/Program/Peripheral/UpdateCommon.inf",
 				"[A]\nVersion=1\nPath=/a.bin\n");
 			var gateways = Enumerable.Range(1, 3).Select(index => new DeviceGateway(source, device)
 			{
@@ -140,12 +140,13 @@ public sealed class InfBackupTransferIntegrationTests
 			string b = $"/{peripheral}/b.bin";
 			string extra = $"/{peripheral}/extra.bin";
 			string inf = $"/{peripheral}/UpdateCommon.inf";
+			string machineInf = MachinePath.ToMachinePath(inf);
 			string installedInf = $"[A]\nVersion=1\nPath={a}\nFuserPath={fuser}\n[B]\nVersion=1\nPath={b}\n";
 			string updateInf = $"[A]\nVersion=2\nPath={a}\nFuserPath={fuser}\n[B]\nVersion=2\nPath={b}\n";
-			WriteFixture(device, inf, installedInf);
+			WriteFixture(device, machineInf, installedInf);
 			WriteFixture(source, inf, updateInf);
 			foreach (string name in new[] { a, fuser, b, extra })
-				WriteFixture(device, name, Path.GetFileName(name));
+				WriteFixture(device, MachinePath.ToMachinePath(name), Path.GetFileName(name));
 			foreach (string name in new[] { a, fuser, b })
 				WriteFixture(source, name, Path.GetFileName(name));
 
@@ -156,7 +157,7 @@ public sealed class InfBackupTransferIntegrationTests
 			Assert.Null(update.ReadError);
 			Assert.Empty(update.MissingFiles);
 			Assert.Equal(2, update.Entries.Count);
-			UpdateCommonInfoReadResult installed = dataService.ReadUpdateCommon(Local(device, inf), device, _ => null);
+			UpdateCommonInfoReadResult installed = dataService.ReadUpdateCommon(Local(device, machineInf), device, _ => null);
 			Assert.Null(installed.ErrorMessage);
 
 			UpdatePathGroup selected = Assert.Single(update.PathGroups, group => group.GroupName == "Selected");
@@ -174,7 +175,7 @@ public sealed class InfBackupTransferIntegrationTests
 			var gateway = new DeviceGateway(source, device);
 			var plan = new HeadlessModulePlan(new("Line", "LCU", 1),
 				new("Line", "Machine", "Module", "Type", "127.0.0.1", 1),
-				File.ReadAllLines(Local(device, inf)), transfer, [new("A", "1"), new("B", "1")])
+				File.ReadAllLines(Local(device, machineInf)), transfer, [new("A", "1"), new("B", "1")])
 				{ InstalledPaths = installed.PathEntries };
 			var logs = new List<string>();
 			var stagingFiles = ModuleUpdateService.CreateStagingFiles(transfer, source, "/MCFiles");
@@ -185,7 +186,7 @@ public sealed class InfBackupTransferIntegrationTests
 					gateway.Events.Add("stage");
 					Assert.Equal(new[] { Local(source, a), Local(source, fuser) }.Order(),
 						files.Select(file => file.LocalPath).Order());
-					Assert.Equal(installedInf, File.ReadAllText(Local(device, inf)));
+					Assert.Equal(installedInf, File.ReadAllText(Local(device, machineInf)));
 					return Task.CompletedTask;
 				},
 				(item, token) => HeadlessTransfer.ExecuteModuleAsync(item, source, new("user", "pass"), true,
@@ -194,24 +195,38 @@ public sealed class InfBackupTransferIntegrationTests
 				logs.Add, CancellationToken.None);
 
 			string backupFolder = Assert.Single(Directory.GetDirectories(Assert.Single(Directory.GetDirectories(backupPath))));
-			Assert.Equal(new[] { a, fuser, inf }.Select(Normalize).Order(), gateway.BackupFiles.Order());
-			Assert.Equal("a.bin", File.ReadAllText(Local(backupFolder, a)));
-			Assert.Equal("fuser.bin", File.ReadAllText(Local(backupFolder, fuser)));
-			string backupInf = File.ReadAllText(Local(backupFolder, inf));
+			Assert.Equal(new[] { a, fuser, inf }.Select(MachinePath.ToMachinePath).Select(Normalize).Order(), gateway.BackupFiles.Order());
+			Assert.Equal("a.bin", File.ReadAllText(Local(backupFolder, MachinePath.ToMachinePath(a))));
+			Assert.Equal("fuser.bin", File.ReadAllText(Local(backupFolder, MachinePath.ToMachinePath(fuser))));
+			string backupInf = File.ReadAllText(Local(backupFolder, machineInf));
 			Assert.Contains("#UpdateInfo=Line;Machine;Module;", backupInf);
+			Assert.Contains("Path=" + a, backupInf);
 			Assert.Contains("FuserPath=" + fuser, backupInf);
 			Assert.DoesNotContain("[B]", backupInf);
-			Assert.Equal(new[] { a, fuser }.Select(Normalize).Order(), gateway.TransferredFiles.Order());
+			Assert.Equal("a.bin", File.ReadAllText(Local(backupFolder, a)));
+			Assert.Equal("fuser.bin", File.ReadAllText(Local(backupFolder, fuser)));
+			UpdateCommonInfoReadResult backupInfo = dataService.ReadUpdateCommon(
+				Local(backupFolder, machineInf), backupFolder, _ => null);
+			Assert.Null(backupInfo.ErrorMessage);
+			Assert.Empty(backupInfo.MissingFiles);
+			UpdateDataLoadResult restored = dataService.Load(Local(backupFolder, machineInf), backupFolder,
+				[new(["A"], "Selected", ["Selected"], "File")]);
+			Assert.Null(restored.ReadError);
+			Assert.Empty(restored.MissingFiles);
+			UpdatePathFile restoredFile = Assert.Single(Assert.Single(restored.PathGroups).Files);
+			Assert.Equal(a, restoredFile.Path);
+			Assert.Equal(fuser, restoredFile.FusePath);
+			Assert.Equal(new[] { a, fuser }.Select(MachinePath.ToMachinePath).Select(Normalize).Order(), gateway.TransferredFiles.Order());
 			Assert.Equal(["backup-folders", "backup-download", "stage", "send", "inspect", "deploy", "inspect-inf", "clear"], gateway.Events);
-			var actual = new UpdateCommonService().Read(Local(device, inf), Define.TXT_ENCODING).Parser;
+			var actual = new UpdateCommonService().Read(Local(device, machineInf), Define.TXT_ENCODING).Parser;
 			Assert.NotNull(actual);
 			Assert.Equal("2", actual.GetValue("A", "Version"));
-			Assert.Equal(a, actual.GetValue("A", "Path"));
-			Assert.Equal(fuser, actual.GetValue("A", "FuserPath"));
+			Assert.Equal(MachinePath.ToMachinePath(a), actual.GetValue("A", "Path"));
+			Assert.Equal(MachinePath.ToMachinePath(fuser), actual.GetValue("A", "FuserPath"));
 			Assert.Equal("1", actual.GetValue("B", "Version"));
 			Assert.Equal(b, actual.GetValue("B", "Path"));
-			Assert.Equal("b.bin", File.ReadAllText(Local(device, b)));
-			Assert.Equal("extra.bin", File.ReadAllText(Local(device, extra)));
+			Assert.Equal("b.bin", File.ReadAllText(Local(device, MachinePath.ToMachinePath(b))));
+			Assert.Equal("extra.bin", File.ReadAllText(Local(device, MachinePath.ToMachinePath(extra))));
 			Assert.Equal(updateInf, File.ReadAllText(Local(source, inf)));
 		}
 		finally
@@ -263,10 +278,15 @@ public sealed class InfBackupTransferIntegrationTests
 		public Task<string> SendAsync(PostMcFileTransferRequest request, CancellationToken token)
 		{
 			Events.Add("send");
-			foreach (string file in request.MachineFiles)
+			for (int index = 0; index < request.MachineFiles.Count; index++)
 			{
+				string file = request.MachineFiles[index];
 				TransferredFiles.Add(Normalize(file));
-				Copy(source, device, file);
+				string sourcePath = request.LcuFiles[index].Replace('\\', '/');
+				Assert.StartsWith("/MCFiles/", sourcePath);
+				string target = Local(device, file);
+				Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+				File.Copy(Local(source, sourcePath["/MCFiles/".Length..]), target, true);
 			}
 			return Task.FromResult("""{"ftp":{"data":[{"errorCode":"","errorMessage":""}]}}""");
 		}

@@ -222,6 +222,8 @@ Execution Logの縦スクロールバーは、ログの行数や領域の高さ�
 
 ログは`LogLineCollection`で各行の文字列を保持し、`LogListBox`の`VirtualizingStackPanel`（Recycling）で表示範囲付近の行だけを`TextBlock`として描画します。全文字列の連結や`FlowDocument`の再構築は行いません。保持行数に上限はなく、クリアするまでは先頭までスクロールできます。文字列自体のメモリ使用量はログ量に応じて増加します。エラー・警告・成功の配色は既存と同じで、テーマ変更も反映します。末尾を表示中は追加ログへ追従しますが、過去のログを確認中は勝手に末尾へ移動しません。末尾への移動要求はDispatcherでまとめます。
 
+通信ログはFTPを`[FTP]`、SFTPを`[SFTP]`、HTTPを`[LCU]`として記録します。FTPとSFTPのログは共通の「FTP/SFTP」フィルターで表示します。既知の通信種別に該当しないメッセージは`[INFO]`として記録します。
+
 ファイルへの実行ログ（デスクトップの`UnitTransferResult\Update_yyyyMMdd.txt`）と`Debug.WriteLine`、通信ログのDispatcher経由の出力は変更していません。転送結果画面には保持した各行を直接渡し、全文字列への再結合は行いません。
 
 ### カラーテーマ

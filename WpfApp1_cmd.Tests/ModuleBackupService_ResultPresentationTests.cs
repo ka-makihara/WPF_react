@@ -18,6 +18,7 @@ public sealed class ModuleBackupService_ResultPresentationTests
 		Assert.Null(presentation.DialogTitle);
 		Assert.Null(presentation.Message);
 		Assert.Null(presentation.Detail);
+		Assert.Null(presentation.Information);
 	}
 
 	[Fact]
@@ -32,6 +33,7 @@ public sealed class ModuleBackupService_ResultPresentationTests
 		Assert.Equal("Backup canceled", presentation.Message);
 		Assert.Equal("Backup stopped", presentation.Detail);
 		Assert.True(presentation.IsCancelled);
+		Assert.Null(presentation.Information);
 	}
 
 	[Fact]
@@ -45,6 +47,20 @@ public sealed class ModuleBackupService_ResultPresentationTests
 		Assert.Equal("Backup required", presentation.Message);
 		Assert.Equal("Disk error", presentation.Detail);
 		Assert.False(presentation.IsCancelled);
+		Assert.Equal("ErrorCode=0x0E000021", presentation.Information);
+	}
+
+	[Theory]
+	[InlineData(ErrorCode.LCU_DOWNLOAD_ERROR, "ErrorCode=0x0E000032")]
+	[InlineData(ErrorCode.LCU_CREATE_FOLDER_ERROR, "ErrorCode=0x0E000036")]
+	[InlineData(ErrorCode.MACHINE_UPDATE_INFO_ERROR, "ErrorCode=0x0E000004")]
+	public void Create_FailureDisplaysActualErrorCode(ErrorCode code, string expected)
+	{
+		BackupResultPresentation presentation = _presenter.CreateResultPresentation(
+			BackupOutcome.Failed, "Error", "Backup canceled", "Backup required", "detail", code);
+
+		Assert.Equal(expected, presentation.Information);
+		Assert.Equal("detail", presentation.Detail);
 	}
 
 	[Fact]

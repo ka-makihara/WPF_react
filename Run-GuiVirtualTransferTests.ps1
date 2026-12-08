@@ -262,7 +262,7 @@ try {
     }
     $log = Join-Path $run 'transfer.log'
     & dotnet $harness $guiScenario $exe $LaunchSettings $log $source (Join-Path $run 'backup') 2>&1 |
-        Tee-Object -FilePath (Join-Path $run 'transfer-console.log') | Out-Null
+        Tee-Object -FilePath (Join-Path $run 'transfer-console.log')
     if ($LASTEXITCODE -ne 0) { throw "GUI virtual transfer failed: $LASTEXITCODE" }
     Assert-Sections $(if ($Scenario -in @('Cancel', 'FileMismatch')) { $installed } else { $expectedAfter }) (Read-Sections (Join-Path $device $infRelative)) 'Device INF'
     foreach ($name in $names) {

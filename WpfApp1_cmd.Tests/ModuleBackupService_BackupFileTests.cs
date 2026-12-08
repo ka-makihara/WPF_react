@@ -19,18 +19,18 @@ public class ModuleBackupService_BackupFileTests
 			result,
 			file =>
 			{
-				Assert.Equal("Fuji/System3/Program/Peripheral/Unit/file.bin", file.RelativePath);
-				Assert.Equal("Fuji/System3/Program/Peripheral/Unit", file.RelativeDirectory);
+				Assert.Equal("System3/Program/Peripheral/Unit/file.bin", file.RelativePath);
+				Assert.Equal("System3/Program/Peripheral/Unit", file.RelativeDirectory);
 			},
 			file =>
 			{
-				Assert.Equal("Fuji/System3/Program/Peripheral/Unit/file.fus", file.RelativePath);
-				Assert.Equal("Fuji/System3/Program/Peripheral/Unit", file.RelativeDirectory);
+				Assert.Equal("System3/Program/Peripheral/Unit/file.fus", file.RelativePath);
+				Assert.Equal("System3/Program/Peripheral/Unit", file.RelativeDirectory);
 			},
 			file =>
 			{
-				Assert.Equal("Fuji/System3/Program/Peripheral/UpdateCommon.inf", file.RelativePath);
-				Assert.Equal("Fuji/System3/Program/Peripheral", file.RelativeDirectory);
+				Assert.Equal("System3/Program/Peripheral/UpdateCommon.inf", file.RelativePath);
+				Assert.Equal("System3/Program/Peripheral", file.RelativeDirectory);
 			});
 	}
 
@@ -46,8 +46,8 @@ public class ModuleBackupService_BackupFileTests
 
 		Assert.Collection(
 			result,
-			file => Assert.Equal("Fuji/System3/Program/Peripheral/unit.bin", file.RelativePath),
-			file => Assert.Equal("Fuji/System3/Program/Peripheral/UpdateCommon.inf", file.RelativePath));
+			file => Assert.Equal("System3/Program/Peripheral/unit.bin", file.RelativePath),
+			file => Assert.Equal("System3/Program/Peripheral/UpdateCommon.inf", file.RelativePath));
 	}
 
 	[Fact]

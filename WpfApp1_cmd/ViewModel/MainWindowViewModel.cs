@@ -276,20 +276,30 @@ namespace WpfApp1_cmd.ViewModel
 
 		private void AddCommunicationLog(string message)
 		{
-			string tag = "CMD";
+			string entry = FormatCommunicationLog(message, DateTime.Now);
+			Application.Current?.Dispatcher.BeginInvoke(
+				new Action(() => AddLog(entry)));
+		}
+
+		internal static string FormatCommunicationLog(string message, DateTime timestamp)
+		{
+			string tag = "INFO";
 			if (message.StartsWith("FTP ", StringComparison.Ordinal))
 			{
 				tag = "FTP";
 				message = message["FTP ".Length..];
+			}
+			else if (message.StartsWith("SFTP ", StringComparison.Ordinal))
+			{
+				tag = "SFTP";
+				message = message["SFTP ".Length..];
 			}
 			else if (message.StartsWith("HTTP ", StringComparison.Ordinal))
 			{
 				tag = "LCU";
 			}
 
-			string entry = $"[{tag}] {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}";
-			Application.Current?.Dispatcher.BeginInvoke(
-				new Action(() => AddLog(entry)));
+			return $"[{tag}] {timestamp:yyyy-MM-dd HH:mm:ss.fff} {message}";
 		}
 
 		private static void CloseDialog(string identifier)
@@ -1327,12 +1337,14 @@ namespace WpfApp1_cmd.ViewModel
 								AddLog("Backup data load canceled.");
 								return;
 							}
+							if (!modulePreparation.UpdateInfoLoaded)
+							{
+								await ShowMachineUpdateInfoErrorAsync([$"{lcuInfo.Name}:{machineInfo.Name}:{moduleInfo.Name}"]);
+							}
 							if (modulePreparation.Outcome == BackupModulePreparationOutcome.UpdateInfoUnavailable)
 							{
 								//アップデート情報の取得に失敗
 								AddLog($"GetModuleUpdateInfo Fail:{lcuInfo.Name}-{machineInfo.Name}-{moduleInfo.Name}");
-								ErrorInfo.ErrCode = ErrorCode.UPDATE_UNDEFINED_ERROR;
-								await MsgBox.Show(Resource.Error, $"ErrorCode=0x{ErrorInfo.ErrCode:X}", $"{ErrorInfo.GetErrMessage()}", $"{line}:{machine}:{module}", (int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR), "MainWindow");
 								return;
 							}
 
@@ -1776,6 +1788,7 @@ namespace WpfApp1_cmd.ViewModel
 			CanAppQuitFlag.Value = false;
 
 			// --backup 指定時のみ実行し、未指定ならそのまま更新へ進む。
+			List<string> updateInfoFailures = [];
 			BackupOutcome backupOutcome = BackupOutcome.Succeeded;
 			string? backupFailureMessage = null;
 			if (!string.IsNullOrWhiteSpace(backupPath))
@@ -1789,7 +1802,7 @@ namespace WpfApp1_cmd.ViewModel
 
 				IsTransfering = true;
 				//Task backUpTask = Task.Run(() => { Task<bool> task1 = BackupUnitData(backupPath, token); });
-				Task<bool> backUpTask = BackupUnitData(backupPath, token);
+				Task<bool> backUpTask = BackupUnitData(backupPath, token, updateInfoFailures.Add);
 				bool isBackupCancel = await _operationProgressMonitor.WaitAsync(
 					backUpTask,
 					() => IsTransfering,
@@ -1848,15 +1861,23 @@ namespace WpfApp1_cmd.ViewModel
 						AddLog($"[BACKUP] Error: {ex.Message}");
 						backupOutcome = BackupOutcome.Failed;
 						backupFailureMessage = ex.Message;
+						ErrorInfo.ErrCode = ErrorCode.BACKUP_ERROR;
 					}
 				}
 
+				if (updateInfoFailures.Count > 0)
+				{
+					await CloseTransferProgressAsync();
+					await ShowMachineUpdateInfoErrorAsync(updateInfoFailures);
+					updateInfoFailures.Clear();
+				}
 				BackupResultPresentation backupPresentation = _moduleBackupService.CreateResultPresentation(
 					backupOutcome,
 					Resource.Error,
 					Resource.BackupCanceled,
 					Resource.BackupRequiredForTransfer,
-					backupFailureMessage);
+					backupFailureMessage,
+					ErrorInfo.ErrCode);
 				if (backupPresentation.ShowDialog)
 				{
 					StopUnitTransferProgress(unitTransferUnit);
@@ -1866,7 +1887,7 @@ namespace WpfApp1_cmd.ViewModel
 						backupPresentation.DialogTitle!,
 						backupPresentation.Message!,
 						backupPresentation.Detail!,
-						"",
+						backupPresentation.Information ?? "",
 						(int)(MsgDlgType.OK | (backupPresentation.IsCancelled
 							? MsgDlgType.ICON_CAUTION
 							: MsgDlgType.ICON_ERROR)),
@@ -1884,7 +1905,7 @@ namespace WpfApp1_cmd.ViewModel
 
 			Func<Task<bool>>? startUpdate = UpdateExecutionGate.CreateUpdateOperation(
 				backupOutcome,
-				() => TransferExecute(token));
+				() => TransferExecute(token, updateInfoFailures.Add));
 			if (startUpdate == null)
 			{
 				return;
@@ -1971,9 +1992,14 @@ namespace WpfApp1_cmd.ViewModel
 				}
 
 				StopUnitTransferProgress(unitTransferUnit);
+				await CloseTransferProgressAsync();
+				bool updateInfoFailureReported = updateInfoFailures.Count > 0;
+				if (updateInfoFailureReported)
+				{
+					await ShowMachineUpdateInfoErrorAsync(updateInfoFailures);
+				}
 				if (isCancel || token.IsCancellationRequested)
 				{
-					await CloseTransferProgressAsync();
 					CanTransferStartFlag.Value = true;
 					CanAppQuitFlag.Value = true;
 					AddLog("[Transfer] Cancelled; success result will not be shown.");
@@ -1981,8 +2007,8 @@ namespace WpfApp1_cmd.ViewModel
 				}
 				if (isCancel == false)
 				{
-					await CloseTransferProgressAsync();
-					if( ErrorInfo.ErrCode != ErrorCode.OK )
+					if( ErrorInfo.ErrCode != ErrorCode.OK
+						&& !(updateInfoFailureReported && ErrorInfo.ErrCode == ErrorCode.MACHINE_UPDATE_INFO_ERROR) )
 					{
 						//エラーが発生した
 						var result = await MsgBox.Show(Resource.Error, $"ErrorCode=0x{ErrorInfo.ErrCode:X}", $"{ErrorInfo.GetErrMessage()}", "", (int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR), "MainWindow");
@@ -2142,7 +2168,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// </summary>
 		/// <param name="token"></param>
 		/// <returns></returns>
-		private async Task<long> LoadModulesUpdateCommon(CancellationToken token)
+		private async Task<long> LoadModulesUpdateCommon(CancellationToken token, Action<string>? onUpdateInfoFailure)
 		{
 			bool IsAdmin = ArgOptions.GetOption("--mode", "user") == "administrator";
 
@@ -2178,11 +2204,13 @@ namespace WpfApp1_cmd.ViewModel
 							machine.Name,
 							module.Name,
 							module.UnitVersions.Count > 0,
-							cancellationToken => GetModuleUpdateInfo(
-								lcu,
-								machine,
-								module,
-								cancellationToken),
+							async cancellationToken =>
+							{
+								bool loaded = await GetModuleUpdateInfo(lcu, machine, module, cancellationToken);
+								if (!loaded)
+									onUpdateInfoFailure?.Invoke($"{lcu.Name}:{machine.Name}:{module.Name}");
+								return loaded;
+							},
 							cancellationToken => CreateVersionInfoAsync(
 								lcu,
 								machine,
@@ -2233,7 +2261,7 @@ namespace WpfApp1_cmd.ViewModel
 			{
 				SelectedModulePreparationWork failed = result.FailedWork!;
 				AddLog($"GetModuleUpdateInfo Fail:{failed.LcuName}-{failed.MachineName}-{failed.ModuleName}");
-				ErrorInfo.ErrCode = ErrorCode.UPDATE_UNDEFINED_ERROR;
+				ErrorInfo.ErrCode = ErrorCode.MACHINE_UPDATE_INFO_ERROR;
 			}
 			else if (result.Outcome == SelectedModulePreparationOutcome.VersionInfoUnavailable)
 			{
@@ -2248,7 +2276,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// データ転送
 		/// </summary>
 		/// <returns></returns>
-		public async Task<bool> TransferExecute(CancellationToken token)
+		public async Task<bool> TransferExecute(CancellationToken token, Action<string>? onUpdateInfoFailure = null)
 		{
 			using IDisposable status = StatusBar.BeginOperation(Resource.UnitSoftTransfer);
 			//FTP転送のサイズを取得
@@ -2270,7 +2298,7 @@ namespace WpfApp1_cmd.ViewModel
 			token.ThrowIfCancellationRequested();
 			long updateDataSize = await Task.Run(
 				() => UpdateDataLoadService.GetDirectorySize(
-					new DirectoryInfo(dataFolder + "\\Fuji"),
+					new DirectoryInfo(dataFolder),
 					token),
 				token);
 			token.ThrowIfCancellationRequested();
@@ -2325,13 +2353,14 @@ namespace WpfApp1_cmd.ViewModel
 				() => _transferWorkBuilder.Build(
 					transferNodes,
 					uploadFiles: null,
-					UploadModuleFiles,
+					(lcu, machine, module, cancellationToken) => UploadModuleFiles(
+						lcu, machine, module, cancellationToken, onUpdateInfoFailure),
 					token),
 				token);
 
 			TransferExecutionResult result = await _transferExecutionService.ExecuteAsync(
 				work,
-				LoadModulesUpdateCommon,
+				cancellationToken => LoadModulesUpdateCommon(cancellationToken, onUpdateInfoFailure),
 				moduleCount =>
 				{
 					TransferCount = moduleCount;
@@ -2404,7 +2433,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// <param name="path">バックアップ先フォルダ</param>
 		/// <param name="token">キャンセルトークン</param>
 		/// <returns>bool</returns>
-		public async Task<bool> BackupUnitData(string path, CancellationToken token)
+		public async Task<bool> BackupUnitData(string path, CancellationToken token, Action<string>? onUpdateInfoFailure = null)
 		{
 			using IDisposable status = StatusBar.BeginOperation(Resource.BackupUnitSoft);
 			BackupSelectionLcu[] selectionTree = new BackupSelectionLcu[TreeViewItems.Count];
@@ -2473,7 +2502,8 @@ namespace WpfApp1_cmd.ViewModel
 							workItem.Context.Machine,
 							workItem.Context.Module,
 							backupPath,
-							cancellationToken),
+							cancellationToken,
+							onUpdateInfoFailure),
 					async (workItem, cancellationToken) =>
 					{
 						bool canContinue = await WaitTransferState(cancellationToken);
@@ -2688,7 +2718,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// <param name="machine"></param>
 		/// <param name="module"></param>
 		/// <returns></returns>
-		public async Task<bool> DownloadModuleFiles(LcuInfo lcu, MachineInfo machine, ModuleInfo module, string backupPath, CancellationToken token)
+		public async Task<bool> DownloadModuleFiles(LcuInfo lcu, MachineInfo machine, ModuleInfo module, string backupPath, CancellationToken token, Action<string>? onUpdateInfoFailure = null)
 		{
 			if (UpdateDataInfos == null)
 			{
@@ -2718,7 +2748,13 @@ namespace WpfApp1_cmd.ViewModel
 			}
 
 			ModuleBackupExecutionOutcome outcome = await _moduleBackupService.ExecuteModuleAsync(
-				cancellationToken => GetModuleBackupUpdateInfo(lcu, machine, module, cancellationToken),
+				async cancellationToken =>
+				{
+					bool loaded = await GetModuleBackupUpdateInfo(lcu, machine, module, cancellationToken);
+					if (!loaded)
+						onUpdateInfoFailure?.Invoke($"{lcu.Name}:{machine.Name}:{module.Name}");
+					return loaded;
+				},
 				() =>
 				{
 					IniFileParser updateInfo = module.MachineUpdateInfo
@@ -2758,7 +2794,7 @@ namespace WpfApp1_cmd.ViewModel
 					return true;
 				case ModuleBackupExecutionOutcome.UpdateInfoUnavailable:
 					AddLog($"[DownLoad] {lcu.Name};{machine.Name};{module.Name}=GetModuleUpdateInfo Error");
-					ErrorInfo.ErrCode = ErrorCode.UPDATE_UNDEFINED_ERROR;
+					ErrorInfo.ErrCode = ErrorCode.MACHINE_UPDATE_INFO_ERROR;
 					break;
 				case ModuleBackupExecutionOutcome.FolderCreationFailed:
 					AddLog($"[DownLoad] {lcu.Name}=CreateFtpFolders Error");
@@ -3018,7 +3054,7 @@ namespace WpfApp1_cmd.ViewModel
 
 			PostMcFileTransferResult result = await _postMcFileTransferService.SendAsync(
 				new PostMcFileTransferRequest(
-					module.IPAddress,
+					machine.Name,
 					module.Pos,
 					credentials.User,
 					credentials.Password,
@@ -3078,7 +3114,7 @@ namespace WpfApp1_cmd.ViewModel
 		/// <param name="module"></param>
 		/// <param name="token"></param>
 		/// <returns></returns>
-		public async Task<bool> UploadModuleFiles(LcuInfo lcu, MachineInfo machine, ModuleInfo module, CancellationToken token)
+		public async Task<bool> UploadModuleFiles(LcuInfo lcu, MachineInfo machine, ModuleInfo module, CancellationToken token, Action<string>? onUpdateInfoFailure = null)
 		{
 			bool ret = true;
 			string lcuRoot = $"/MCFiles";
@@ -3093,8 +3129,10 @@ namespace WpfApp1_cmd.ViewModel
 			string[] lines = module.UpdateStrings;
 			if (inspectionEnabled)
 			{
-				if (!await GetModuleBackupUpdateInfo(lcu, machine, module, token)
-					|| module.MachineUpdateInfo == null || module.MachineUpdateStrings is not string[] machineLines)
+				bool loaded = await GetModuleBackupUpdateInfo(lcu, machine, module, token);
+				if (!loaded)
+					onUpdateInfoFailure?.Invoke($"{lcu.Name}:{machine.Name}:{module.Name}");
+				if (!loaded || module.MachineUpdateInfo == null || module.MachineUpdateStrings is not string[] machineLines)
 				{
 					AddLog($"[ERROR] {lcu.Name};{machine.Name};{module.Name}=Cannot inspect: installed UpdateCommon.inf unavailable");
 					return false;
@@ -3557,15 +3595,9 @@ namespace WpfApp1_cmd.ViewModel
 
 								if( ret == false )
 								{
+									await ShowMachineUpdateInfoErrorAsync([$"{lcu.Name}:{machineInfo.Name}:{moduleInfo.Name}"]);
 									if( ArgOptions.GetOption("--mode","user") == "user")
 									{
-										//アップデート情報の取得に失敗した場合は、アップデート情報を取得できない旨をログに出力
-										AddLog($"[ERROR] {lcu.Name}:{machineInfo.Name}:{moduleInfo.Name}={ErrorInfo.GetErrMessage()}");
-
-										//アップデート情報の取得に失敗した場合は、アップデート情報を取得できない旨を表示
-										await MsgBox.Show(Resource.Error, $"{lcu.Name}:{machineInfo.Name}:{moduleInfo.Name}",
-														  Resource.Error_UPDATE_UNDEFINED_ERROR,
-														  "", (int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR), "MainWindow");
 										return;
 									}
 								}
@@ -3672,10 +3704,12 @@ namespace WpfApp1_cmd.ViewModel
 			}
 
 			bool succeeded = false;
+			bool updateInfoLoaded = false;
 			try
 			{
 				CancellationToken token = CancellationToken.None;
-				if (await GetModuleUpdateInfo(lcu, machine, module, token, forceReload: true))
+				updateInfoLoaded = await GetModuleUpdateInfo(lcu, machine, module, token, forceReload: true);
+				if (updateInfoLoaded)
 				{
 					succeeded = await CreateVersionInfoAsync(
 						lcu,
@@ -3698,7 +3732,11 @@ namespace WpfApp1_cmd.ViewModel
 				await dialogTask;
 			}
 
-			if (!succeeded && ArgOptions.GetOption("--mode", "user") == "user")
+			if (!updateInfoLoaded)
+			{
+				await ShowMachineUpdateInfoErrorAsync([$"{lcu.Name}:{machine.Name}:{module.Name}"]);
+			}
+			else if (!succeeded && ArgOptions.GetOption("--mode", "user") == "user")
 			{
 				AddLog($"[ERROR] {lcu.Name}:{machine.Name}:{module.Name}={ErrorInfo.GetErrMessage()}");
 				await MsgBox.Show(
@@ -3757,18 +3795,26 @@ namespace WpfApp1_cmd.ViewModel
 				Define.MC_PERIPHERAL_PATH,
 				Define.UPDATE_INFO_FILE,
 				Define.TXT_ENCODING,
-				(targetPath, cancellationToken) => GetMcPeripheralFile(
-					lcu,
-					machine,
-					module,
-					Define.UPDATE_INFO_FILE,
-					targetPath,
-					cancellationToken),
+				async (targetPath, cancellationToken) =>
+				{
+					try
+					{
+						return await GetMcPeripheralFile(
+							lcu, machine, module, Define.UPDATE_INFO_FILE, targetPath, cancellationToken);
+					}
+					catch (Exception exception) when (
+						!cancellationToken.IsCancellationRequested && IsMachineUpdateInfoTransferError(exception))
+					{
+						AddLog($"[ERROR] {lcu.Name}:{machine.Name}:{module.Name}=UpdateCommon.inf download failed: {exception}");
+						return false;
+					}
+				},
 				token);
 			if (result.Outcome == ModuleUpdateInfoLoadOutcome.DownloadFailed || result.Outcome == ModuleUpdateInfoLoadOutcome.FileNotFound)
 			{
-				ErrorInfo.ErrCode = ErrorCode.UPDATE_UNDEFINED_ERROR;
+				ErrorInfo.ErrCode = ErrorCode.MACHINE_UPDATE_INFO_ERROR;
 				module.UpdateInfoLoaded = UnitInfoLoadStatus.LoadError;
+				AddLog($"[ERROR] {lcu.Name}:{machine.Name}:{module.Name}={ErrorInfo.GetErrMessage(ErrorCode.MACHINE_UPDATE_INFO_ERROR)}");
 				return false;
 			}
 
@@ -3788,6 +3834,26 @@ namespace WpfApp1_cmd.ViewModel
 				}
 			}
 			return true;
+		}
+
+		internal static bool IsMachineUpdateInfoTransferError(Exception exception) =>
+			exception is System.Net.Http.HttpRequestException or
+				FluentFTP.Exceptions.FtpException or Renci.SshNet.Common.SshException or
+				IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException or
+				TimeoutException or OperationCanceledException
+			|| (exception is AggregateException aggregate
+				&& aggregate.InnerExceptions.Count > 0
+				&& aggregate.Flatten().InnerExceptions.All(IsMachineUpdateInfoTransferError));
+
+		private static async Task ShowMachineUpdateInfoErrorAsync(IReadOnlyCollection<string> targets)
+		{
+			await MsgBox.Show(
+				Resource.Error,
+				$"ErrorCode=0x{(int)ErrorCode.MACHINE_UPDATE_INFO_ERROR:X8}",
+				ErrorInfo.GetErrMessage(ErrorCode.MACHINE_UPDATE_INFO_ERROR),
+				string.Join(Environment.NewLine, targets.Distinct()),
+				(int)(MsgDlgType.OK | MsgDlgType.ICON_ERROR),
+				"MainWindow");
 		}
 
 		/// <summary>
@@ -3839,7 +3905,9 @@ namespace WpfApp1_cmd.ViewModel
 			{
 				// Administrator モードで UpdateCommon.inf が取得できていない場合はアップデートデータと同じとする
 				token.ThrowIfCancellationRequested();
-				string updateInfoPath = DataFolder + "\\" + Define.MC_PERIPHERAL_PATH + Define.UPDATE_INFO_FILE;
+				string updateInfoPath = _backupDataService.ResolveUpdateCommonPath(
+					DataFolder, Define.UPDATE_INFO_FILE, Define.MC_PERIPHERAL_PATH)
+					?? Path.Combine(DataFolder, Define.MC_PERIPHERAL_PATH, Define.UPDATE_INFO_FILE);
 
 				UpdateCommonSourceReadResult updateInfo = await Task.Run(
 					() => _updateCommonService.Read(

@@ -173,13 +173,28 @@ public sealed class ModuleTransferInspectionService
 			return new ModuleTransferInspectionResult(false, []);
 		}
 
+		Dictionary<string, string> sourceFiles = new(StringComparer.OrdinalIgnoreCase);
+		foreach (ModuleInspectionUnit unit in request.Units)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			foreach (string? path in new[] { unit.Path, unit.FusePath })
+			{
+				if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path))
+					continue;
+				string relative = Path.GetRelativePath(request.DataFolder, path);
+				string machinePath = MachinePath.ToMachinePath(relative).Replace('\\', '/').TrimStart('/');
+				sourceFiles.TryAdd(machinePath, path);
+			}
+		}
+
 		IReadOnlyList<ModuleFileInspectionResult> fileResults = await Task.Run(
 			() => InspectFiles(
 				request.MachineFiles,
 				request.Units,
 				request.DataFolder,
 				request.InspectionFolder,
-				cancellationToken),
+				cancellationToken,
+				sourceFiles),
 			cancellationToken);
 		cancellationToken.ThrowIfCancellationRequested();
 		return new ModuleTransferInspectionResult(true, fileResults);
@@ -194,7 +209,8 @@ public sealed class ModuleTransferInspectionService
 		IReadOnlyList<ModuleInspectionUnit> units,
 		string dataFolder,
 		string inspectionFolder,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyDictionary<string, string>? sourceFiles = null)
 	{
 		ArgumentNullException.ThrowIfNull(transferredFiles);
 		ArgumentNullException.ThrowIfNull(units);
@@ -219,7 +235,10 @@ public sealed class ModuleTransferInspectionService
 		foreach (string file in transferredFiles)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			string sourcePath = (dataFolder + file).Replace("/", "\\");
+			string key = file.Replace('\\', '/').TrimStart('/');
+			string sourcePath = sourceFiles != null && sourceFiles.TryGetValue(key, out string? originalPath)
+				? originalPath
+				: (dataFolder + file).Replace("/", "\\");
 			string inspectedPath = (inspectionFolder + file).Replace("/", "\\");
 			string relativeFile = GetPeripheralRelativePath(file);
 			string unitName = "";

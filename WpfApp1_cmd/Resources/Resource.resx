@@ -180,6 +180,9 @@
   <data name="Error_BACKUP_DATA_MISSMATCH" xml:space="preserve">
     <value>Backup data missmatch.</value>
   </data>
+  <data name="Error_BACKUP_ERROR" xml:space="preserve">
+    <value>Backup failed.</value>
+  </data>
   <data name="Error_LCU_CONNECT_ERROR" xml:space="preserve">
     <value>LCU connection error.</value>
   </data>
@@ -212,6 +215,9 @@
   </data>
   <data name="Error_UPDATE_DISKSPACE_ERROR" xml:space="preserve">
     <value>Disk Space Error</value>
+  </data>
+  <data name="Error_MACHINE_UPDATE_INFO_ERROR" xml:space="preserve">
+    <value>Could not retrieve UpdateCommon.inf from the target device.</value>
   </data>
   <data name="GetLineInfoError" xml:space="preserve">
     <value>Unable to get line information.</value>

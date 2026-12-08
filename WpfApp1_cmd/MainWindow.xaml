@@ -205,6 +205,8 @@
                 <TreeView.ItemContainerStyle>
                     <Style TargetType="{x:Type TreeViewItem}" BasedOn="{StaticResource MaterialDesignTreeViewItem}">
                         <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                        <!-- 状態アイコン(PackIcon)はUI Automationに公開されないため、アイコンの説明を項目に公開する -->
+                        <Setter Property="AutomationProperties.ItemStatus" Value="{Binding IconToolTipText}" />
                         <Setter Property="Tag" Value="{Binding Path=DataContext, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type TreeView}}}" />
                         <Setter Property="ContextMenu" Value="{x:Null}"/>
                         <Setter Property="IsExpanded" Value="{Binding IsExpanded.Value, Mode=TwoWay}" />
@@ -339,7 +341,7 @@
                             <Border Background="{DynamicResource App.Log.FtpBackgroundBrush}"
                                     Margin="0,0,8,2" Padding="4,1">
                                 <CheckBox AutomationProperties.AutomationId="LogFilterFtp"
-                                          Content="FTP" IsChecked="{Binding ShowFtpLogs}"
+                                          Content="FTP/SFTP" IsChecked="{Binding ShowFtpLogs}"
                                           Foreground="{DynamicResource App.Log.FtpBrush}"/>
                             </Border>
                             <CheckBox AutomationProperties.AutomationId="LogFilterLcu"

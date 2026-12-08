@@ -156,7 +156,7 @@ public sealed class LcuFolderUploadProgressPresenter(
 			_progressCalculator.CalculateUploadProgress(
 				progress.TotalTransferredBytes,
 				totalBytes),
-			$"[File Upload] {progress.LocalFolder} => {lcuName}/{progress.RemoteFolder} ({progress.FolderBytes} bytes)");
+			$"[FTP Upload] {progress.LocalFolder} => {lcuName}/{progress.RemoteFolder} ({progress.FolderBytes} bytes)");
 	}
 }
 }
@@ -1607,7 +1607,7 @@ public sealed class LcuPeripheralFileDownloadService
 		string targetDirectory = request.TargetDirectory + request.PeripheralRelativeDirectory;
 
 		cancellationToken.ThrowIfCancellationRequested();
-		await gateway.SetLcuAsync(request.LcuId, cancellationToken);
+		// await gateway.SetLcuAsync(request.LcuId, cancellationToken);
 		cancellationToken.ThrowIfCancellationRequested();
 		await Task.Run(
 			() => Directory.CreateDirectory(targetDirectory),

@@ -344,7 +344,7 @@ public sealed class ModuleUpdateService(TransferProgressCalculator? progressCalc
 			throw new ArgumentException("Transfer files must be inside the update data folder.", nameof(path));
 		}
 		string relativePath = Path.DirectorySeparatorChar + relative;
-		machineFiles.Add(relativePath);
+		machineFiles.Add(MachinePath.ToMachinePath(relativePath));
 		lcuFiles.Add(lcuRoot + relativePath);
 	}
 

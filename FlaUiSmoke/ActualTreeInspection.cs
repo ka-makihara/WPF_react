@@ -98,7 +98,7 @@ internal static class ActualTreeInspection
 				|| log.Contains("[BACKUP]", StringComparison.Ordinal)
 				|| log.Contains("[Transfer]", StringComparison.Ordinal))
 				throw new InvalidOperationException("Line loading, backup, or transfer ran despite the update data failure.");
-			RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+			InvokeButton(window, "MessageDialogOkButton");
 			deadline = DateTime.UtcNow.AddSeconds(15);
 			while (DateTime.UtcNow < deadline
 				&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
@@ -143,6 +143,7 @@ internal static class ActualTreeInspection
 		bool inspectBackupFolderFailure = false, string? virtualOptionsFolder = null,
 		bool inspectUnsupportedMachine = false, string? virtualInspectionId = null)
 	{
+		clickDiagnosticsPath = logPath;
 		Dictionary<string, string> options = ReadOptions(launchSettings);
 		if (virtualOptionsFolder != null)
 		{
@@ -387,7 +388,7 @@ internal static class ActualTreeInspection
 		if (!log.Contains("[ERROR] NeximDB LCU list=", StringComparison.Ordinal)
 			|| log.Contains("LoadLineInfo End", StringComparison.Ordinal))
 			throw new InvalidOperationException("The database failure was not logged or was treated as a successful load.");
-		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		InvokeButton(window, "MessageDialogOkButton");
 		deadline = DateTime.UtcNow.AddSeconds(15);
 		while (DateTime.UtcNow < deadline
 			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
@@ -413,7 +414,7 @@ internal static class ActualTreeInspection
 		Expand(lineItem);
 		if (WaitForItems(lineItem, machines.Length).Length != machines.Length)
 			throw new InvalidOperationException("The initial line tree was not loaded.");
-		if (!RequiredElement(window, "StartTransferButton").IsEnabled)
+		if (!WaitUntilReady(window, "StartTransferButton"))
 			throw new InvalidOperationException("The test line was not selectable before refresh.");
 
 		string faultPath = Path.Combine(temp, "fault.json");
@@ -440,20 +441,20 @@ internal static class ActualTreeInspection
 		if (!(text.Contains("LINE-1", StringComparison.Ordinal)
 			&& (detail.Contains("ライン情報", StringComparison.Ordinal) || detail.Contains("line information", StringComparison.OrdinalIgnoreCase))))
 			throw new InvalidOperationException($"Unexpected refresh failure message: {text}; {detail}");
-		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		InvokeButton(window, "MessageDialogOkButton");
 		deadline = DateTime.UtcNow.AddSeconds(30);
 		while (DateTime.UtcNow < deadline && !ReadLog(logPath)[before.Length..].Contains("[ERROR] LINE-1:", StringComparison.Ordinal))
 			Thread.Sleep(100);
 		if (!ReadLog(logPath)[before.Length..].Contains("[ERROR] LINE-1:", StringComparison.Ordinal))
 			throw new InvalidOperationException("Line refresh failure was not logged.");
 		deadline = DateTime.UtcNow.AddSeconds(30);
-		while (DateTime.UtcNow < deadline &&
-			window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+		while (DateTime.UtcNow < deadline && TryFind(window, "StartTransferButton") == null)
 			Thread.Sleep(100);
-		if (window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+		if (TryFind(window, "StartTransferButton") == null)
 		{
 			AutomationElement? blocking = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
-			throw new TimeoutException($"The refresh dialog did not close; visible message: {blocking?.Name ?? "(none)"}.");
+			throw new TimeoutException("The transfer button was not found after dismissing the refresh error; "
+				+ $"visible message: {blocking?.Name ?? "(none)"}. {SaveWindowDiagnostics(window, logPath)}");
 		}
 		lineItem = FindUnique(tree.Items, line.Name, "line after failed refresh");
 		if (FindTreeCheckBox(lineItem, line.Name).IsChecked != false || lineItem.Items.Length != 0
@@ -470,12 +471,12 @@ internal static class ActualTreeInspection
 				throw new InvalidOperationException("The application exited during line recovery.");
 			lineItem = FindUnique(tree.Items, line.Name, "line during recovery");
 			if (lineItem.Items.Length == machines.Length &&
-				window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) is { IsEnabled: true })
+				TryFind(window, "StartTransferButton") is { IsEnabled: true })
 				break;
 			Thread.Sleep(100);
 		} while (DateTime.UtcNow < deadline);
 		if (lineItem.Items.Length != machines.Length ||
-			window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) is not { IsEnabled: true })
+			TryFind(window, "StartTransferButton") is not { IsEnabled: true })
 			throw new TimeoutException("The line did not recover after a successful refresh.");
 		Console.WriteLine("PASS: GUI-001 refresh failure is displayed, logged and removes the stale line from selection; a later refresh recovers it.");
 	}
@@ -733,7 +734,7 @@ internal static class ActualTreeInspection
 				if (unsupported.Length != 1 || unsupported[0].Value)
 					throw new InvalidOperationException($"{module}: Copla_App must be visible and unselectable.");
 				if (!snapshot.Statuses.TryGetValue(unsupported[0].Key, out string? status) || status != "未サポート")
-					throw new InvalidOperationException($"{module}: Copla_App status must be 未サポート.");
+					throw new InvalidOperationException($"{module}: Copla_App status must be 未サポート; found {status ?? "(status not exposed on row)"}.");
 			}
 			if (inspectionId is null or "GUI-033")
 			{
@@ -742,7 +743,7 @@ internal static class ActualTreeInspection
 					throw new InvalidOperationException($"{module}: TrayPLC must be visible and unselectable.");
 				if (!snapshot.Statuses.TryGetValue(trayPlc[0].Key, out string? trayPlcStatus)
 					|| trayPlcStatus != "未サポート")
-					throw new InvalidOperationException($"{module}: TrayPLC status must be 未サポート.");
+					throw new InvalidOperationException($"{module}: TrayPLC status must be 未サポート; found {trayPlcStatus ?? "(status not exposed on row)"}.");
 			}
 		}
 		if (ignoreUnit && (inspectionId is null or "GUI-031"))
@@ -764,11 +765,9 @@ internal static class ActualTreeInspection
 			WaitForItems(lineItem, line.Machines!.Length),
 			machine.Name,
 			"machine");
-		AutomationElement status = machineItem.FindFirstDescendant(
-			condition => condition.ByAutomationId("TreeItemStatus"))
-			?? throw new InvalidOperationException("The unsupported-machine status icon is not exposed to UI Automation.");
-		if (status.IsOffscreen || status.Name != "未サポート")
-			throw new InvalidOperationException($"Unexpected unsupported-machine status: {status.Name}.");
+		string? status = machineItem.Properties.ItemStatus.ValueOrDefault;
+		if (status != "未サポート")
+			throw new InvalidOperationException($"Unexpected unsupported-machine status: {(string.IsNullOrEmpty(status) ? "(not exposed)" : status)}.");
 
 		CheckBox checkBox = FindTreeCheckBox(machineItem, machine.Name);
 		if (checkBox.IsChecked != false)
@@ -1137,6 +1136,30 @@ internal static class ActualTreeInspection
 		TreeItem module = FindUnique(WaitForItems(machineItem, machine.Modules.Length), "1-L", "module");
 		File.WriteAllText(fault, """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
 		ClickLabel(tree, module);
+		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+		AutomationElement? error;
+		do
+		{
+			if (process.HasExited)
+				throw new InvalidOperationException("The application exited during the device INF failure.");
+			error = TryFind(window, "MessageDialogText");
+			if (error is { IsOffscreen: false })
+				break;
+			Thread.Sleep(250);
+		} while (DateTime.UtcNow < deadline);
+		if (error is not { IsOffscreen: false } || error.Name != "ErrorCode=0x0E000004")
+			throw new InvalidOperationException($"Expected error code 0E000004, found: {error?.Name}");
+		if (!RequiredElement(window, "MessageDialogDetail").Name.Contains("UpdateCommon.inf", StringComparison.Ordinal)
+			|| RequiredElement(window, "MessageDialogInfo").Name != "LINE-1:Machine_1:1-L"
+			|| !File.Exists(fault + ".applied"))
+			throw new InvalidOperationException("The expected INF download failure was not applied or explained.");
+		InvokeButton(window, "MessageDialogOkButton");
+		deadline = DateTime.UtcNow.AddSeconds(15);
+		while (DateTime.UtcNow < deadline
+			&& TryFind(window, "MessageDialogText") is { IsOffscreen: false })
+			Thread.Sleep(100);
+		if (TryFind(window, "MessageDialogText") is { IsOffscreen: false })
+			throw new InvalidOperationException("The INF failure dialog did not close.");
 		if (inspectFallback)
 		{
 			AutomationElement grid = WaitForElement(window, "ModuleUnitGrid", logPath, process, module.Name);
@@ -1168,34 +1191,12 @@ internal static class ActualTreeInspection
 			Console.WriteLine($"PASS: GUI-012 administrator fallback shows Undefined for {rows.Count} rows and is not counted as device retrieval.");
 			return;
 		}
-		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
-		AutomationElement? error;
-		do
-		{
-			if (process.HasExited)
-				throw new InvalidOperationException("The application exited during the device INF failure.");
-			error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
-			if (error is { IsOffscreen: false })
-				break;
-			Thread.Sleep(250);
-		} while (DateTime.UtcNow < deadline);
-		if (error is not { IsOffscreen: false } || error.Name != "LINE-1:Machine_1:1-L")
-			throw new InvalidOperationException($"Expected an INF failure for 1-L, found: {error?.Name}");
-		if (string.IsNullOrWhiteSpace(RequiredElement(window, "MessageDialogDetail").Name)
-			|| !File.Exists(fault + ".applied"))
-			throw new InvalidOperationException("The expected INF download failure was not applied or explained.");
 		string log = ReadLog(logPath);
 		if (!log.Contains("[ERROR] LINE-1:Machine_1:1-L=", StringComparison.Ordinal)
 			|| log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal))
 			throw new InvalidOperationException("The device INF failure was not logged or transfer was started.");
-		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
-		deadline = DateTime.UtcNow.AddSeconds(15);
-		while (DateTime.UtcNow < deadline
-			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
-			Thread.Sleep(100);
-		if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false }
-			|| window.FindFirstDescendant(c => c.ByAutomationId("ModuleUnitGrid")) is { IsOffscreen: false })
-			throw new InvalidOperationException("The failure dialog did not close or a unit list was presented as successfully loaded.");
+		if (TryFind(window, "ModuleUnitGrid") is { IsOffscreen: false })
+			throw new InvalidOperationException("A unit list was presented as successfully loaded.");
 		Console.WriteLine("PASS: GUI-012 user-mode device INF failure is reported and no unit list is presented.");
 	}
 
@@ -1302,7 +1303,7 @@ internal static class ActualTreeInspection
 		var selected = baseline.Units.ToDictionary(entry => entry.Key, entry => entry.Key.Group == "FM-65");
 		VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "live transfer selection");
 		string before = ReadLog(logPath);
-		RequiredElement(window, "StartTransferButton").AsButton().Invoke();
+		InvokeButton(window, "StartTransferButton");
 		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
 		if (!confirmation.Name.Contains("1 Module", StringComparison.Ordinal))
 			throw new InvalidOperationException($"Unexpected transfer confirmation: {confirmation.Name}");
@@ -1318,7 +1319,7 @@ internal static class ActualTreeInspection
 				LocalRoot = Path.Combine(mismatchTemp!, "MCFiles")
 			}));
 		}
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		DateTime deadline = DateTime.UtcNow.AddMinutes(5);
 		while (DateTime.UtcNow < deadline)
 		{
@@ -1398,7 +1399,7 @@ internal static class ActualTreeInspection
 		if (!File.Exists(faultPath + ".ready"))
 			throw new InvalidOperationException("The fault-injection build is not enabled; transfer was not started.");
 		string before = ReadLog(logPath);
-		RequiredElement(window, "StartTransferButton").AsButton().Invoke();
+		InvokeButton(window, "StartTransferButton");
 		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
 		if (!confirmation.Name.Contains("1 Module", StringComparison.Ordinal))
 			throw new InvalidOperationException($"Unexpected transfer confirmation: {confirmation.Name}");
@@ -1406,7 +1407,7 @@ internal static class ActualTreeInspection
 		{
 			Mode = "download-wait-for-release", FileName = "UpdateCommon.inf"
 		}));
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		DateTime deadline = DateTime.UtcNow.AddSeconds(60);
 		while (!File.Exists(faultPath + ".applied"))
 		{
@@ -1501,25 +1502,38 @@ internal static class ActualTreeInspection
 						? !File.Exists(faultPath + ".applied") || !added.Contains("MatrixA version mismatch:", StringComparison.Ordinal)
 						: added.Contains("[ERROR]", StringComparison.Ordinal) || added.Contains("=NG:", StringComparison.Ordinal)))
 					throw new InvalidOperationException($"Virtual transfer failed or did not complete as expected: {resultText}; {detail}");
-				Button noButton = RequiredElement(window, "MessageDialogNoButton").AsButton();
-				if (!noButton.IsEnabled || noButton.IsOffscreen)
+				if (!WaitUntilReady(window, "MessageDialogNoButton"))
 					throw new InvalidOperationException("The transfer result No button is not available.");
-				noButton.Invoke();
+				InvokeButton(window, "MessageDialogNoButton");
 				deadline = DateTime.UtcNow.AddSeconds(30);
-				while (DateTime.UtcNow < deadline &&
-					window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+				bool controlsRestored = false;
+				AutomationElement? remaining = null;
+				AutomationElement? startButton = null;
+				AutomationElement? exitButton = null;
+				do
 				{
 					if (process.HasExited)
 						throw new InvalidOperationException($"Application exited while closing the transfer result (exit code {process.ExitCode}).");
+					remaining = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
+					startButton = TryFind(window, "StartTransferButton");
+					exitButton = TryFind(window, "ExitApplicationButton");
+					if (remaining is not { IsOffscreen: false }
+						&& startButton is { IsOffscreen: false }
+						&& exitButton is { IsOffscreen: false, IsEnabled: true })
+					{
+						controlsRestored = true;
+						break;
+					}
 					Thread.Sleep(100);
-				}
-				if (window.FindFirstDescendant(c => c.ByAutomationId("StartTransferButton")) == null)
+				} while (DateTime.UtcNow < deadline);
+				if (!controlsRestored)
 				{
-					AutomationElement? remaining = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
-					throw new TimeoutException($"Transfer result did not close; visible dialog: {remaining is { IsOffscreen: false }}; text: {remaining?.Name}.");
+					throw new TimeoutException("The main controls were not restored after closing the transfer result; "
+						+ $"visible dialog: {remaining is { IsOffscreen: false }}; text: {remaining?.Name}; "
+						+ $"start visible: {startButton is { IsOffscreen: false }}; "
+						+ $"exit visible/enabled: {exitButton is { IsOffscreen: false, IsEnabled: true }}. "
+						+ SaveWindowDiagnostics(window, logPath));
 				}
-				if (!RequiredElement(window, "ExitApplicationButton").IsEnabled)
-					throw new InvalidOperationException("Exit was not re-enabled after transfer.");
 				AssertBackupProgressClosed(window);
 				VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "after virtual transfer");
 				string beforeRefresh = ReadLog(logPath);
@@ -1604,7 +1618,7 @@ internal static class ActualTreeInspection
 			|| !detail.EndsWith("=1", StringComparison.Ordinal)
 			|| !File.Exists(faultPath + ".applied"))
 			throw new InvalidOperationException($"The inspection mismatch was not reported or the next group was not stopped: {message.Name}; {detail}");
-		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+		if (!WaitUntilReady(window, "StartTransferButton", "ExitApplicationButton"))
 			throw new InvalidOperationException("Buttons did not recover after the inspection mismatch.");
 		AssertBackupProgressClosed(window);
 		if (RequiredElement(window, "OperationStatus").Name is not ("待機中" or "Ready")
@@ -1612,7 +1626,7 @@ internal static class ActualTreeInspection
 				.Any(item => !item.Properties.IsOffscreen.ValueOrDefault
 					&& item.Name is "ユニットソフト転送中・・・" or "Unit Soft Transfer..."))
 			throw new InvalidOperationException("Transfer status or progress remained after the inspection mismatch.");
-		RequiredElement(window, "MessageDialogNoButton").AsButton().Invoke();
+		InvokeButton(window, "MessageDialogNoButton");
 		deadline = DateTime.UtcNow.AddSeconds(15);
 		while (DateTime.UtcNow < deadline
 			&& window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
@@ -1622,21 +1636,41 @@ internal static class ActualTreeInspection
 
 	private static void InspectTransferCancellation(AutomationElement window, Process process, string logPath, string before)
 	{
+		// With inspection enabled, a group's success log is written only after its inspection succeeds,
+		// so at the inspection-download checkpoint Virtual-A has been sent but not yet marked successful.
 		string checkpointLog = ReadLog(logPath);
 		if (!checkpointLog.StartsWith(before, StringComparison.Ordinal)
-			|| !checkpointLog.Contains(";MatrixA=OK:1->2", StringComparison.Ordinal)
+			|| !checkpointLog.Contains("[Transfer] LINE-1;Machine_1;1-L=UploadFiles End", StringComparison.Ordinal)
+			|| !checkpointLog.Contains("API=unknown completed: 200 OK", StringComparison.Ordinal)
+			|| checkpointLog.Contains(";MatrixA=OK:", StringComparison.Ordinal)
 			|| checkpointLog.Contains(";MatrixB=OK:", StringComparison.Ordinal))
 			throw new InvalidOperationException("The first group did not reach the expected cancellation checkpoint.");
-		AutomationElement[] buttons = window.FindAllDescendants(c => c.ByControlType(ControlType.Button))
-			.Where(button => !button.IsOffscreen && button.IsEnabled
-				&& button.Name is "Cancel" or "キャンセル").ToArray();
+		AutomationElement[] buttons = [];
+		DateTime buttonDeadline = DateTime.UtcNow + ElementTimeout;
+		while (true)
+		{
+			try
+			{
+				buttons = window.FindAllDescendants(c => c.ByControlType(ControlType.Button))
+					.Where(button => !button.IsOffscreen && button.IsEnabled
+						&& button.Name is "Cancel" or "キャンセル").ToArray();
+			}
+			catch (Exception ex) when (IsTransientAutomationError(ex))
+			{
+				buttons = [];
+			}
+			if (buttons.Length == 1 || DateTime.UtcNow >= buttonDeadline)
+				break;
+			Thread.Sleep(PollMilliseconds);
+		}
 		if (buttons.Length != 1)
 			throw new InvalidOperationException($"Expected one transfer cancellation button; found {buttons.Length}.");
+		Thread.Sleep(ActionSettleMilliseconds);
 		buttons[0].AsButton().Invoke();
 		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
 		if (confirmation.Name is not ("転送を中止しますか？" or "Stop Transfer ?"))
 			throw new InvalidOperationException($"Unexpected cancellation confirmation: {confirmation.Name}");
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		DateTime deadline = DateTime.UtcNow.AddSeconds(90);
 		string log;
 		do
@@ -1653,10 +1687,11 @@ internal static class ActualTreeInspection
 			|| !checkpointLog.Contains("[Transfer] LINE-1;Machine_1;1-L=UploadFiles End", StringComparison.Ordinal)
 			|| !checkpointLog.Contains("API=unknown completed: 200 OK", StringComparison.Ordinal)
 			|| log[checkpointLog.Length..].Contains("API=unknown started", StringComparison.Ordinal)
+			|| log.Contains(";MatrixA=OK:", StringComparison.Ordinal)
 			|| log.Contains(";MatrixB=OK:", StringComparison.Ordinal)
 			|| log.Contains("API=PostMCFile started", StringComparison.Ordinal))
-			throw new InvalidOperationException("Cancellation did not stop the next group and INF deployment.");
-		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+			throw new InvalidOperationException("Cancellation did not stop the inspection, the next group, and INF deployment.");
+		if (!WaitUntilReady(window, "StartTransferButton", "ExitApplicationButton"))
 			throw new InvalidOperationException("Buttons did not recover after transfer cancellation.");
 		AssertBackupProgressClosed(window);
 		if (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false }
@@ -1764,14 +1799,14 @@ internal static class ActualTreeInspection
 				SetChecked(nextGrid, FindUnit(nextGrid, nextBaseline.Units.Keys.First()), true);
 			}
 		}
-		if (!start.IsEnabled)
+		if (!WaitUntilReady(window, "StartTransferButton"))
 			throw new InvalidOperationException("Transfer start is disabled with a selected unit.");
 		string selectionStatus = RequiredElement(window, "SelectionStatus").Name;
 		string selectedCount = RequiredElement(window, "SelectedUnitCount").Name;
 		if (selectedCount != (failSecond ? "3" : "1"))
 			throw new InvalidOperationException($"Unexpected selected unit count: {selectedCount}.");
 		string beforeLog = ReadLog(logPath);
-		start.AsButton().Invoke();
+		InvokeButton(window, "StartTransferButton");
 		AutomationElement message = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
 		if (!message.Name.Contains(failSecond ? "3 Module" : "1 Module", StringComparison.Ordinal))
 			throw new InvalidOperationException($"Unexpected transfer confirmation: {message.Name}");
@@ -1783,7 +1818,7 @@ internal static class ActualTreeInspection
 				InspectBackupFailure(window, process, logPath, faultPath, failSecond, failFolders);
 			return;
 		}
-		RequiredElement(window, "ConfirmationCancelButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationCancelButton");
 		DateTime deadline = DateTime.UtcNow.AddSeconds(15);
 		while (window.FindFirstDescendant(c => c.ByAutomationId("ConfirmationDialogMessage")) is { IsOffscreen: false })
 		{
@@ -1793,7 +1828,7 @@ internal static class ActualTreeInspection
 		}
 		Thread.Sleep(500);
 		VerifyUnitState(grid, host, lineItem, machineItem, module, baseline, selected, "after confirmation cancel");
-		if (!start.IsEnabled || RequiredElement(window, "SelectionStatus").Name != selectionStatus
+		if (!WaitUntilReady(window, "StartTransferButton") || RequiredElement(window, "SelectionStatus").Name != selectionStatus
 			|| RequiredElement(window, "SelectedUnitCount").Name != selectedCount)
 			throw new InvalidOperationException("Selection or start-button state changed after cancellation.");
 		if (Directory.Exists(backupPath))
@@ -1813,7 +1848,7 @@ internal static class ActualTreeInspection
 		if (!File.Exists(faultPath + ".ready"))
 			throw new InvalidOperationException("The fault-injection test build is not enabled.");
 		File.WriteAllText(faultPath, """{"Mode":"download-wait-for-cancellation","FileName":"UpdateCommon.inf"}""");
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		DateTime deadline = DateTime.UtcNow.AddSeconds(60);
 		while (!File.Exists(faultPath + ".applied"))
 		{
@@ -1844,7 +1879,7 @@ internal static class ActualTreeInspection
 		AutomationElement confirmation = WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
 		if (confirmation.Name is not ("転送を中止しますか？" or "Stop Transfer ?"))
 			throw new InvalidOperationException($"Unexpected cancellation confirmation: {confirmation.Name}");
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		deadline = DateTime.UtcNow.AddSeconds(60);
 		AutomationElement? message;
 		do
@@ -1859,7 +1894,7 @@ internal static class ActualTreeInspection
 		if (message is not { IsOffscreen: false }
 			|| message.Name is not ("バックアップが中止されました" or "Backup Canceled"))
 			throw new InvalidOperationException($"Expected the backup cancellation message, found: {message?.Name}");
-		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		InvokeButton(window, "MessageDialogOkButton");
 		deadline = DateTime.UtcNow.AddSeconds(15);
 		while (DateTime.UtcNow < deadline && !ReadLog(logPath).Contains("[Transfer] Cancelled before update transfer started.", StringComparison.Ordinal))
 			Thread.Sleep(100);
@@ -1868,7 +1903,7 @@ internal static class ActualTreeInspection
 			|| log.Contains("[Transfer] LINE-1;Machine_1;1-L=Start", StringComparison.Ordinal)
 			|| log.Contains("[GUI-TEST] Update blocked by fault test guard.", StringComparison.Ordinal))
 			throw new InvalidOperationException("Backup cancellation did not stop the update.");
-		if (!RequiredElement(window, "StartTransferButton").IsEnabled || !RequiredElement(window, "ExitApplicationButton").IsEnabled)
+		if (!WaitUntilReady(window, "StartTransferButton", "ExitApplicationButton"))
 			throw new InvalidOperationException("Buttons were not restored after backup cancellation.");
 		AssertBackupProgressClosed(window);
 		QuitAfterBackup(window, process, logPath);
@@ -1882,7 +1917,7 @@ internal static class ActualTreeInspection
 		File.WriteAllText(faultPath, failSecond
 			? """{"Mode":"download-wait-for-release","FileName":"UpdateCommon.inf"}"""
 			: """{"Mode":"download-failure","FileName":"UpdateCommon.inf"}""");
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		if (failSecond)
 		{
 			WaitForDownloadCheckpoint(faultPath, process, "first backup");
@@ -1907,6 +1942,10 @@ internal static class ActualTreeInspection
 			throw new TimeoutException("Backup failure dialog did not appear.");
 		string detail = RequiredElement(window, "MessageDialogDetail").Name;
 		string message = error.Name;
+		string expectedCode = failFolders ? "ErrorCode=0x0E000021" : "ErrorCode=0x0E000032";
+		string code = RequiredElement(window, "MessageDialogInfo").Name;
+		if (code != expectedCode)
+			throw new InvalidOperationException($"Expected {expectedCode}, found: {code}");
 		string[] expectedMessages = [
 			"バックアップが完了しなかったため、復元可能性を保つため更新を中止しました。",
 			"The backup did not complete. The update was canceled to preserve recoverability."
@@ -1931,7 +1970,7 @@ internal static class ActualTreeInspection
 			|| log.Contains("[Transfer] LINE-1;Machine_1;2-L=Start", StringComparison.Ordinal)
 			|| log.Contains("[Transfer] LINE-1;Machine_1;3-L=Start", StringComparison.Ordinal))
 			throw new InvalidOperationException("Update transfer started despite backup failure.");
-		RequiredElement(window, "MessageDialogOkButton").AsButton().Invoke();
+		InvokeButton(window, "MessageDialogOkButton");
 		deadline = DateTime.UtcNow.AddSeconds(15);
 		while (window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText")) is { IsOffscreen: false })
 		{
@@ -1939,7 +1978,7 @@ internal static class ActualTreeInspection
 				throw new TimeoutException("Backup error dialog did not close.");
 			Thread.Sleep(100);
 		}
-		if (!RequiredElement(window, "StartTransferButton").IsEnabled)
+		if (!WaitUntilReady(window, "StartTransferButton"))
 			throw new InvalidOperationException("Start button was not restored after backup failure.");
 		Thread.Sleep(500);
 		if (ReadLog(logPath).Contains("[GUI-TEST] Update blocked by fault test guard.", StringComparison.Ordinal))
@@ -1967,12 +2006,11 @@ internal static class ActualTreeInspection
 	{
 		if (Directory.Exists(@"C:\DecompBin"))
 			throw new InvalidOperationException("Cannot test application exit: C:\\DecompBin exists and application shutdown would delete it.");
-		AutomationElement exit = RequiredElement(window, "ExitApplicationButton");
-		if (!exit.IsEnabled)
+		if (!WaitUntilReady(window, "ExitApplicationButton"))
 			throw new InvalidOperationException("Exit button was not restored after backup failure.");
-		exit.AsButton().Invoke();
+		InvokeButton(window, "ExitApplicationButton");
 		WaitForElement(window, "ConfirmationDialogMessage", logPath, process);
-		RequiredElement(window, "ConfirmationAcceptButton").AsButton().Invoke();
+		InvokeButton(window, "ConfirmationAcceptButton");
 		if (!process.WaitForExit(15000))
 			throw new TimeoutException("Application did not exit after backup failure.");
 	}
@@ -2197,16 +2235,14 @@ internal static class ActualTreeInspection
 			Thread.Sleep(100);
 			foreach (var row in grid.FindAllDescendants(c => c.ByAutomationId("UnitRow")))
 			{
-				string status = row.Properties.ItemStatus.ValueOrDefault ?? "";
-				if (!bool.TryParse(status, out bool selectable))
+				string[] itemStatus = (row.Properties.ItemStatus.ValueOrDefault ?? "").Split('|', 2);
+				if (!bool.TryParse(itemStatus[0], out bool selectable))
 					throw new InvalidOperationException($"Unit selectability is unavailable: {row.Name}.");
 				var key = (row.HelpText, row.Name);
 				AddConsistent(rows, key, selectable);
-				AutomationElement? statusElement = row.FindFirstDescendant(c => c.ByAutomationId("UnitStatus"));
-				if (statusElement != null)
-					AddConsistent(statuses, key, statusElement.Name);
-				AutomationElement? previousVersion = row.FindFirstDescendant(
-					c => c.ByAutomationId("UnitPreviousVersion"));
+				if (!selectable && itemStatus.Length == 2 && itemStatus[1].Length > 0)
+					AddConsistent(statuses, key, itemStatus[1]);
+				AutomationElement? previousVersion = TryFind(row, "UnitPreviousVersion");
 				if (previousVersion != null)
 					AddConsistent(previousVersions, key, previousVersion.Name);
 			}
@@ -2312,24 +2348,285 @@ internal static class ActualTreeInspection
 		throw new InvalidOperationException($"Visible selection checkbox not found: {id}.");
 	}
 
+	// Another process's window (for example an input-capture overlay) can cover the click point; raise the
+	// application's top-level window at most once per second while waiting for the point to become clear.
+	private static void BringWindowToFront(AutomationElement element, ref DateTime lastRaise)
+	{
+		if (DateTime.UtcNow - lastRaise < TimeSpan.FromSeconds(1))
+			return;
+		lastRaise = DateTime.UtcNow;
+		try
+		{
+			TopLevelWindow(element).SetForeground();
+		}
+		catch (Exception ex) when (IsTransientAutomationError(ex) || ex is InvalidOperationException)
+		{
+		}
+	}
+
+	private static string? clickDiagnosticsPath;
+
+	// A checkbox inside a scrolled tree or grid can report a point outside the visible area (for example
+	// LINE-1 items after LINE-2 was expanded); scroll the nearest item that supports ScrollItem into view.
+	private static bool ScrollIntoViewFromAncestor(AutomationElement element, AutomationElement container)
+	{
+		var walker = element.Automation.TreeWalkerFactory.GetControlViewWalker();
+		for (AutomationElement? current = element; current != null && !current.Equals(container); current = walker.GetParent(current))
+		{
+			if (current.Patterns.ScrollItem.IsSupported)
+			{
+				current.Patterns.ScrollItem.Pattern.ScrollIntoView();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static AutomationElement TopLevelWindow(AutomationElement element)
+	{
+		var walker = element.Automation.TreeWalkerFactory.GetControlViewWalker();
+		AutomationElement desktop = element.Automation.GetDesktop();
+		AutomationElement current = element;
+		while (walker.GetParent(current) is AutomationElement parent && !parent.Equals(desktop))
+			current = parent;
+		return current;
+	}
+
+	// Records where the target and its window really are, plus a full-screen screenshot, when a click is refused.
+	private static string DescribeClickTarget(AutomationElement element)
+	{
+		string result = "";
+		try
+		{
+			result += $" Target rectangle: {element.BoundingRectangle}, offscreen={element.IsOffscreen}.";
+			AutomationElement window = TopLevelWindow(element);
+			result += $" Window: {window.Name}, rectangle={window.BoundingRectangle}, offscreen={window.IsOffscreen}";
+			if (window.Patterns.Window.IsSupported)
+				result += $", state={window.Patterns.Window.Pattern.WindowVisualState.Value}";
+			result += ".";
+			if (clickDiagnosticsPath != null)
+			{
+				string screenPath = Path.ChangeExtension(clickDiagnosticsPath, ".click-screen.png");
+				FlaUI.Core.Capturing.Capture.Screen().ToFile(screenPath);
+				result += $" Screen: {screenPath}.";
+			}
+		}
+		catch (Exception ex)
+		{
+			result += $" (click diagnostics failed: {ex.GetType().Name}: {ex.Message})";
+		}
+		return result;
+	}
+
+	private static string ProcessName(int processId)
+	{
+		try
+		{
+			return Process.GetProcessById(processId).ProcessName;
+		}
+		catch (ArgumentException)
+		{
+			return "exited";
+		}
+		catch (InvalidOperationException)
+		{
+			return "unknown";
+		}
+	}
+
 	private static void ClickLabel(Tree tree, TreeItem item)
 	{
 		if (item.Patterns.ScrollItem.IsSupported)
 			item.Patterns.ScrollItem.Pattern.ScrollIntoView();
 		AutomationElement label = RequiredElement(item, "TargetTreeItemLabel");
-		if (label.IsOffscreen)
-			throw new InvalidOperationException($"Tree label is off screen: {item.Name}.");
-		var point = label.GetClickablePoint();
-		AutomationElement hit = label.Automation.FromPoint(point);
-		if (!tree.BoundingRectangle.Contains(point) || hit.Properties.ProcessId.Value != label.Properties.ProcessId.Value)
-			throw new InvalidOperationException($"Cannot safely click {item.Name}: hit {hit.ControlType}/{hit.Name}/{hit.AutomationId}, PID={hit.Properties.ProcessId.Value} at {point}, label PID={label.Properties.ProcessId.Value}.");
+		DateTime deadline = DateTime.UtcNow + ElementTimeout;
+		DateTime lastRaise = DateTime.MinValue;
+		while (true)
+		{
+			string? problem = null;
+			try
+			{
+				if (label.IsOffscreen)
+					problem = $"Tree label is off screen: {item.Name}.";
+				else
+				{
+					var point = label.GetClickablePoint();
+					AutomationElement hit = label.Automation.FromPoint(point);
+					if (!tree.BoundingRectangle.Contains(point) || hit.Properties.ProcessId.Value != label.Properties.ProcessId.Value)
+					{
+						problem = $"Cannot safely click {item.Name}: hit {hit.ControlType}/{hit.Name}/{hit.AutomationId}, PID={hit.Properties.ProcessId.Value} ({ProcessName(hit.Properties.ProcessId.Value)}) at {point}, label PID={label.Properties.ProcessId.Value}.";
+						BringWindowToFront(label, ref lastRaise);
+					}
+				}
+			}
+			catch (Exception ex) when (IsTransientAutomationError(ex) || ex is FlaUI.Core.Exceptions.NoClickablePointException)
+			{
+				problem = $"Tree label is not clickable yet: {item.Name} ({ex.GetType().Name}).";
+			}
+			if (problem == null)
+				break;
+			if (DateTime.UtcNow >= deadline)
+				throw new InvalidOperationException(problem + DescribeClickTarget(label));
+			Thread.Sleep(PollMilliseconds);
+		}
+		Thread.Sleep(ActionSettleMilliseconds);
 		Console.WriteLine($"Opening: {item.Name}");
 		label.Click();
 	}
 
-	private static AutomationElement RequiredElement(AutomationElement parent, string automationId) =>
-		parent.FindFirstDescendant(c => c.ByAutomationId(automationId))
-		?? throw new InvalidOperationException($"Automation element not found: {automationId}.");
+	private static string SaveWindowDiagnostics(AutomationElement window, string logPath)
+	{
+		string treePath = Path.ChangeExtension(logPath, ".uia.txt");
+		string screenshotPath = Path.ChangeExtension(logPath, ".png");
+		File.WriteAllText(treePath, FlaUI.Core.Debug.Details(window));
+		window.CaptureToFile(screenshotPath);
+		return $"UI tree: {treePath}; screenshot: {screenshotPath}.";
+	}
+
+	// UI Automation can briefly lose WPF controls while MahApps/MaterialDesign overlays animate.
+	private static readonly TimeSpan ElementTimeout = TimeSpan.FromSeconds(
+		ReadPositiveSetting("FLAUI_ELEMENT_TIMEOUT_SECONDS", 15));
+	private static readonly int ActionSettleMilliseconds = ReadPositiveSetting("FLAUI_ACTION_SETTLE_MS", 300);
+	private const int PollMilliseconds = 200;
+
+	private static int ReadPositiveSetting(string name, int defaultValue) =>
+		int.TryParse(Environment.GetEnvironmentVariable(name), out int value) && value > 0 ? value : defaultValue;
+
+	private static bool IsTransientAutomationError(Exception ex) =>
+		ex is System.Runtime.InteropServices.COMException
+			or FlaUI.Core.Exceptions.ElementNotAvailableException
+			or FlaUI.Core.Exceptions.PropertyNotSupportedException
+			or TimeoutException;
+
+	private static AutomationElement? TryFind(AutomationElement parent, string automationId)
+	{
+		try
+		{
+			AutomationElement? element = parent.FindFirstDescendant(c => c.ByAutomationId(automationId));
+			if (element != null)
+				return element;
+		}
+		catch (Exception ex) when (IsTransientAutomationError(ex))
+		{
+		}
+		// A descendant query can keep returning nothing after WPF rebuilds part of the tree
+		// (seen after a failed line refresh), while a child-by-child walk still finds the control.
+		AutomationElement? walked = FindByWalkingChildren(parent, automationId);
+		if (walked != null)
+			Console.WriteLine($"NOTE: {automationId} was found only by walking child elements.");
+		return walked;
+	}
+
+	private static AutomationElement? FindByWalkingChildren(AutomationElement root, string automationId)
+	{
+		var pending = new Stack<AutomationElement>();
+		pending.Push(root);
+		while (pending.Count > 0)
+		{
+			AutomationElement[] children;
+			try
+			{
+				children = pending.Pop().FindAllChildren();
+			}
+			catch (Exception ex) when (IsTransientAutomationError(ex))
+			{
+				continue;
+			}
+			foreach (AutomationElement child in children)
+			{
+				try
+				{
+					if (child.Properties.AutomationId.ValueOrDefault == automationId)
+						return child;
+				}
+				catch (Exception ex) when (IsTransientAutomationError(ex))
+				{
+					continue;
+				}
+				pending.Push(child);
+			}
+		}
+		return null;
+	}
+
+	private static bool IsReady(AutomationElement element)
+	{
+		try
+		{
+			return !element.IsOffscreen && element.IsEnabled;
+		}
+		catch (Exception ex) when (IsTransientAutomationError(ex))
+		{
+			return false;
+		}
+	}
+
+	private static AutomationElement RequiredElement(AutomationElement parent, string automationId)
+	{
+		DateTime deadline = DateTime.UtcNow + ElementTimeout;
+		while (true)
+		{
+			AutomationElement? element = TryFind(parent, automationId);
+			if (element != null)
+				return element;
+			if (DateTime.UtcNow >= deadline)
+				throw new InvalidOperationException($"Automation element not found within {ElementTimeout.TotalSeconds:0}s: {automationId}.");
+			Thread.Sleep(PollMilliseconds);
+		}
+	}
+
+	private static AutomationElement WaitForReadyElement(AutomationElement parent, string automationId)
+	{
+		DateTime deadline = DateTime.UtcNow + ElementTimeout;
+		while (true)
+		{
+			AutomationElement? element = TryFind(parent, automationId);
+			if (element != null && IsReady(element))
+				return element;
+			if (DateTime.UtcNow >= deadline)
+				throw new TimeoutException(element == null
+					? $"Automation element not found within {ElementTimeout.TotalSeconds:0}s: {automationId}."
+					: $"Automation element was not visible and enabled within {ElementTimeout.TotalSeconds:0}s: {automationId}.");
+			Thread.Sleep(PollMilliseconds);
+		}
+	}
+
+	private static bool WaitUntilReady(AutomationElement parent, params string[] automationIds)
+	{
+		DateTime deadline = DateTime.UtcNow + ElementTimeout;
+		while (true)
+		{
+			if (automationIds.All(id => TryFind(parent, id) is { } element && IsReady(element)))
+				return true;
+			if (DateTime.UtcNow >= deadline)
+				return false;
+			Thread.Sleep(PollMilliseconds);
+		}
+	}
+
+	private static void InvokeButton(AutomationElement parent, string automationId)
+	{
+		DateTime deadline = DateTime.UtcNow + ElementTimeout;
+		while (true)
+		{
+			AutomationElement element = WaitForReadyElement(parent, automationId);
+			Thread.Sleep(ActionSettleMilliseconds);
+			try
+			{
+				if (IsReady(element))
+				{
+					element.AsButton().Invoke();
+					return;
+				}
+			}
+			catch (Exception ex) when (IsTransientAutomationError(ex) && DateTime.UtcNow < deadline)
+			{
+			}
+			if (DateTime.UtcNow >= deadline)
+				throw new TimeoutException($"Could not invoke {automationId} within {ElementTimeout.TotalSeconds:0}s.");
+			Thread.Sleep(PollMilliseconds);
+		}
+	}
 
 	private static AutomationElement WaitForElement(AutomationElement window, string automationId, string logPath,
 		Process process, string? expectedName = null)
@@ -2342,7 +2639,7 @@ internal static class ActualTreeInspection
 			AutomationElement? error = window.FindFirstDescendant(c => c.ByAutomationId("MessageDialogText"));
 			if (error != null && !error.IsOffscreen)
 				throw new InvalidOperationException($"The application displayed an error: {error.Name}");
-			AutomationElement? element = window.FindFirstDescendant(c => c.ByAutomationId(automationId));
+			AutomationElement? element = TryFind(window, automationId);
 			if (element != null && !element.IsOffscreen && (expectedName == null || element.Name == expectedName))
 				return element;
 			Thread.Sleep(250);
@@ -2354,11 +2651,41 @@ internal static class ActualTreeInspection
 	{
 		if (box.IsChecked != expected)
 		{
-			var point = box.GetClickablePoint();
-			AutomationElement hit = box.Automation.FromPoint(point);
-			if (!grid.BoundingRectangle.Contains(point) || hit.Properties.ProcessId.Value != box.Properties.ProcessId.Value)
-				throw new InvalidOperationException($"Cannot safely click the selection checkbox: {box.Name}, hit {hit.Properties.ControlType.ValueOrDefault}/{hit.Properties.Name.ValueOrDefault}/{hit.Properties.AutomationId.ValueOrDefault}, PID={hit.Properties.ProcessId.ValueOrDefault} at {point}, checkbox PID={box.Properties.ProcessId.Value}.");
+			DateTime deadline = DateTime.UtcNow + ElementTimeout;
+			DateTime lastRaise = DateTime.MinValue;
+			while (true)
+			{
+				string? problem = null;
+				try
+				{
+					var point = box.GetClickablePoint();
+					if (!grid.BoundingRectangle.Contains(point) && ScrollIntoViewFromAncestor(box, grid))
+					{
+						Thread.Sleep(ActionSettleMilliseconds);
+						point = box.GetClickablePoint();
+					}
+					AutomationElement hit = box.Automation.FromPoint(point);
+					if (!grid.BoundingRectangle.Contains(point) || hit.Properties.ProcessId.Value != box.Properties.ProcessId.Value)
+					{
+						problem = $"Cannot safely click the selection checkbox: {box.Name}, hit {hit.Properties.ControlType.ValueOrDefault}/{hit.Properties.Name.ValueOrDefault}/{hit.Properties.AutomationId.ValueOrDefault}, PID={hit.Properties.ProcessId.ValueOrDefault} ({ProcessName(hit.Properties.ProcessId.ValueOrDefault)}) at {point}, checkbox PID={box.Properties.ProcessId.Value}.";
+						BringWindowToFront(box, ref lastRaise);
+					}
+				}
+				catch (Exception ex) when (IsTransientAutomationError(ex) || ex is FlaUI.Core.Exceptions.NoClickablePointException)
+				{
+					problem = $"The selection checkbox is not clickable yet: {box.Name} ({ex.GetType().Name}).";
+				}
+				if (problem == null)
+					break;
+				if (DateTime.UtcNow >= deadline)
+					throw new InvalidOperationException(problem + DescribeClickTarget(box));
+				Thread.Sleep(PollMilliseconds);
+			}
+			Thread.Sleep(ActionSettleMilliseconds);
 			box.Click();
+			DateTime applied = DateTime.UtcNow.AddSeconds(3);
+			while (DateTime.UtcNow < applied && box.IsChecked != expected)
+				Thread.Sleep(100);
 		}
 		Thread.Sleep(300);
 	}
