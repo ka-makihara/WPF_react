@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import json
 import os
 from pathlib import Path
 import shutil
@@ -27,14 +28,14 @@ SERVICE = {
     "PLAN-002": ["UpdateFileListBuilderTests.Create_FolderModeIncludesSelectedKnownFilesAndUnlistedFilesInSelectedGroup", "UpdateFileListBuilderTests.Create_DoesNotAddUnlistedFolderFilesWhenNoVersionInGroupIsSelected"],
     "PLAN-003": ["UpdateFileListBuilderTests.Create_FileModeDoesNotAddTheSameFileTwice", "UpdateFileListBuilderTests.Create_IgnoresVersionsWithoutAConfiguredGroup", "UpdateFileListBuilderTests.Create_UsesFirstConfiguredGroupForDuplicateComponents", "UpdateFileListBuilderTests.Create_ReusesFirstResultMatchingAnyConfiguredAlias", "UpdateFileListBuilderTests.Create_UsesFirstUpdatePathByListOrderAcrossAliases"],
     "PLAN-004": ["UpdateFileListBuilderTests.CountFiles_CountsPrimaryAndFuserPathsOnlyWhenPresent"],
-    "BAK-001": ["ModuleBackupService_UpdatePathTests.SelectOverwrittenPaths_OnlyKeepsTransferredPathFields"],
+    "BAK-001": ["ModuleBackupService_UpdatePathTests.SelectOverwrittenPaths_OnlyKeepsTransferredPathFields", "ModuleBackupService_UpdatePathTests.SelectOverwrittenPaths_MatchesLegacyAndCurrentPeripheralPaths"],
     "BAK-002": ["ModuleBackupService_UpdatePathTests.SelectOverwrittenPaths_OnlyKeepsTransferredPathFields", "ModuleBackupService_UpdatePathTests.Build_IncludesPathsAndNonEmptyFuserPathsInSectionOrder"],
-    "BAK-003": ["ModuleBackupService_BackupFileTests.Create_IncludesUpdateCommonPathsFuserPathsAndMetadataFile", "ModuleBackupService_BackupTests.BackupAsync_CreatesPlanDownloadsFilesAndAddsBackupMetadata"],
+    "BAK-003": ["ModuleBackupService_BackupFileTests.Create_IncludesUpdateCommonPathsFuserPathsAndMetadataFile", "ModuleBackupService_BackupTests.BackupAsync_CreatesPlanDownloadsFilesAndAddsBackupMetadata", "ModuleBackupService_BackupTests.BackupAsync_PreservesOriginalPathLinesAndCopiesReferencedFiles"],
     "BAK-004": ["ModuleBackupService_BackupTests.BackupAsync_FiltersUnselectedReferencesWithoutModifyingSource", "ModuleBackupService_BackupTests.BackupAsync_CreatesPlanDownloadsFilesAndAddsBackupMetadata", "InfBackupTransferIntegrationTests.SelectedInfPathsAreBackedUpTransferredAndDeployedWithoutChangingOtherUnits"],
     "BAK-005": ["ModuleBackupService_BackupFileTests.Create_NormalizesSeparatorsAndRemovesDuplicatePathsWithoutCaseSensitivity"],
     "BAK-006": ["BackupTransferIntegrationTests.BackupFailureStopsBatchAndClosesGuiUpdateGate", "InfBackupTransferIntegrationTests.PreparedExecutionStopsBeforeAnyTransferWhenSecondBackupFails"],
     "BAK-007": ["InfBackupTransferIntegrationTests.PreparedExecutionWithoutBackupOptionTransfersWithoutBackingUp"],
-    "XFER-001": ["ModuleUpdateService_TransferPlanTests.Create_BuildsMachineAndLcuPathsFromUnitAndFuserFiles", "ModuleUpdateService_TransferPreparationTests.Build_PreparesTransferPlansAndPreservesVersionData"],
+    "XFER-001": ["ModuleUpdateService_TransferPlanTests.Create_BuildsMachineAndLcuPathsFromUnitAndFuserFiles", "ModuleUpdateService_TransferPlanTests.Create_UsesCurrentMachinePathAndKeepsLegacyStagingPath", "ModuleUpdateService_TransferPreparationTests.Build_PreparesTransferPlansAndPreservesVersionData"],
     "XFER-002": ["ModuleUpdateService_ExecuteTests.ExecuteAsync_SendsBatchesAndReportsProgressBeforeGroupCompletion"],
     "XFER-003": ["ModuleUpdateService_ExecuteTests.ExecuteAsync_StopsAfterFailureAndDoesNotCompleteFailedGroup"],
     "XFER-004": ["ModuleUpdateService_ApplyTransferredGroupTests"],
@@ -45,7 +46,7 @@ SERVICE = {
     "INF-004": ["UpdateCommonService_DeployIfNeededTests", "HeadlessPreviewTests.LiveModuleRejectsInfUploadOrInspectionDownloadFailure", "HeadlessPreviewTests.LiveModuleRejectsChangedOrMissingInstalledSections"],
     "VERIFY-001": ["ModuleTransferInspectionService_InspectFilesTests.Inspect_IdenticalFile_ReturnsSuccessAndMatchingUnit", "ModuleTransferInspectionService_InspectFilesTests.Inspect_DifferentOrMissingFile_ReturnsFailure"],
     "VERIFY-002": ["UpdateCommonService_InspectTests.TransferInspectionChecksInstalledAndNewSections", "UpdateCommonService_InspectTests.TransferInspectionRejectsMissingOrUnreadableInf", "HeadlessPreviewTests.LiveModuleRejectsChangedOrMissingInstalledSections"],
-    "SEL-001": ["UnitVersionListService_PrepareTests.Prepare_IncludesSameVersionWhenUpdatePathDiffers", "UnitVersionListService_PrepareTests.Prepare_SelectsCandidatesBuildsUnitsAndUnifiesGroups"],
+    "SEL-001": ["UnitVersionListService_PrepareTests.Prepare_IncludesSameVersionWhenUpdatePathDiffers", "UnitVersionListService_PrepareTests.Prepare_SelectsCandidatesBuildsUnitsAndUnifiesGroups", "UnitVersionListService_SelectCandidatesTests.Select_TreatsLegacyAndCurrentMachinePathsAsEquivalent"],
     "SEL-002": ["UnitVersionListService_PrepareTests.Prepare_TreatsVersionNumbersAsExactStrings", "UnitVersionListService_PrepareTests.Prepare_SelectsCandidatesBuildsUnitsAndUnifiesGroups"],
     "SEL-003": ["ConfigSupportTests.ReadConfig_DeserializesSupportFlags", "ConfigSupportTests.ConfiguredUnsupportedComponents_CannotBeSelected", "LcuLineTreeService_PlanTests.Create_UsesConfiguredMachineTypesAndKeepsOtherModelsUnselectable"],
     "SEL-004": ["UnitVersionListService_SelectCandidatesTests.Select_ExcludesDeviceOnlyUnitAbsentFromUpdateSource"],
@@ -79,6 +80,7 @@ LIVE = {f"LIVE-{i:03d}": [("matrix", "all")] for i in range(1, 9)}
 OTHER = {"E2E-003": [("comparison", "all")]}
 MAPPINGS = {"service": {**SERVICE, **LIVE}, "gui": GUI, "other": OTHER}
 LIVE_KINDS = {"virtual", "live", "matrix", "comparison"}
+LINE_INDEPENDENT_GUI_JOBS = {("gui", "Tree"), ("gui", "TreeFailure")}
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
       "p": "http://schemas.openxmlformats.org/package/2006/relationships"}
@@ -172,6 +174,10 @@ def jobs_for(selected):
         for job in entries:
             jobs.setdefault(job, []).append((scope, ident))
     return jobs
+
+
+def requires_line_one(job):
+    return job[0] != "service" and job not in LINE_INDEPENDENT_GUI_JOBS
 
 
 def quote_ps(value):
@@ -296,6 +302,42 @@ def run_scenario(job, run, args):
     return (True if code == 0 else None), log
 
 
+def probe_lines(run, args):
+    project = ROOT / "FlaUiSmoke" / "FlaUiSmoke.csproj"
+    if run_command(["dotnet", "build", project, "--no-restore"], run / "line-probe-build.log") != 0:
+        raise RuntimeError("ライン稼働確認のビルドに失敗しました")
+    harness = ROOT / "FlaUiSmoke" / "bin" / "Debug" / "net9.0-windows8.0" / "FlaUiSmoke.dll"
+    settings = args.launch_settings or ROOT / "WpfApp1_cmd" / "Properties" / "launchSettings.json"
+    output = run / "line-status.json"
+    if run_command(["dotnet", harness, "--probe-lines", settings.resolve(), output],
+                   run / "line-probe.log") != 0:
+        raise RuntimeError("ライン稼働確認に失敗しました。line-probe.log を確認してください")
+    statuses = json.loads(output.read_text(encoding="utf-8"))
+    if not isinstance(statuses, list) or not statuses:
+        raise ValueError("ライン稼働確認の結果が空または不正です")
+    result = {}
+    for status in statuses:
+        if (not isinstance(status, dict) or not isinstance(status.get("name"), str)
+                or not status["name"] or not isinstance(status.get("available"), bool)
+                or status["name"] in result):
+            raise ValueError("ライン稼働確認の結果が不正または重複しています")
+        result[status["name"]] = status["available"]
+    return result
+
+
+def unavailable_jobs(jobs, statuses):
+    offline = [name for name, available in statuses.items() if not available]
+    if any(requires_line_one(job) for job in jobs) and "LINE-1" not in statuses:
+        raise ValueError("固定対象 LINE-1 がDBに存在しないか、LCUが未登録です")
+    skipped = {}
+    for job in jobs:
+        if job == ("gui", "Tree") and offline:
+            skipped[job] = "ライン未稼働: " + ", ".join(offline)
+        elif requires_line_one(job) and not statuses["LINE-1"]:
+            skipped[job] = "ライン未稼働: LINE-1"
+    return skipped
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="検査仕様書のNo.または分類を指定して自動検査を実行します。")
     parser.add_argument("--no", action="append", type=str.upper, metavar="NO", help="検査No.または接頭辞。複数回指定可")
@@ -329,7 +371,7 @@ def main(argv=None):
                                   if ("gui", ident) not in selected)
                 if shared:
                     print(f"共通シナリオ（{', '.join(ident for _, ident in members)}）: "
-                          f"{', '.join(shared)} の操作も実行します（結果は記録しません）", flush=True)
+                          f"実行する場合は {', '.join(shared)} の操作も含みます（結果は記録しません）", flush=True)
         if args.list:
             for scope, ident in selected:
                 title, expected = inspections_by_sheet[SHEETS[scope]][ident]
@@ -347,7 +389,24 @@ def main(argv=None):
                         str(ROOT / "Update-InspectionWorkbook.ps1"), "-Action", "Copy",
                         "-RunDirectory", str(run)], cwd=ROOT, check=True)
         clear_results(run, ids_by_sheet)
-        if any(kind == "service" for kind, _ in jobs):
+        skipped_jobs = {}
+        if any(requires_line_one(job) or job == ("gui", "Tree") for job in jobs):
+            statuses = probe_lines(run, args)
+            offline = [name for name, available in statuses.items() if not available]
+            for name in offline:
+                print(f"ライン未稼働: {name}（LCU接続不可）", flush=True)
+            skipped_jobs = unavailable_jobs(jobs, statuses)
+            for job, reason in skipped_jobs.items():
+                print(f"未実行: {job[0]}/{job[1]}（{reason}）: "
+                      + ", ".join(ident for _, ident in jobs[job]), flush=True)
+            if skipped_jobs:
+                (run / "skipped-scenarios.txt").write_text(
+                    "".join(f"{kind}/{scenario}: {reason}: "
+                            + ", ".join(ident for _, ident in jobs[(kind, scenario)]) + "\n"
+                            for (kind, scenario), reason in skipped_jobs.items()),
+                    encoding="utf-8")
+        runnable_jobs = {job: members for job, members in jobs.items() if job not in skipped_jobs}
+        if any(kind == "service" for kind, _ in runnable_jobs):
             print("機能検査の準備（ビルド）を実行しています。", flush=True)
             if build_service(run) != 0:
                 raise RuntimeError(f"機能検査のビルドに失敗しました: {run / 'service-build.log'}")
@@ -358,8 +417,11 @@ def main(argv=None):
         for job, members in jobs.items():
             for scope, ident in members:
                 title, expected_result = inspections_by_sheet[SHEETS[scope]][ident]
-                print(f"検査中: {ident} - {title}\n  期待結果: {expected_result}", flush=True)
-            if job[0] == "service":
+                action = "未実行" if job in skipped_jobs else "検査中"
+                print(f"{action}: {ident} - {title}\n  期待結果: {expected_result}", flush=True)
+            if job in skipped_jobs:
+                result, evidence = None, run / "line-probe.log"
+            elif job[0] == "service":
                 result, evidence = run_service(job[1], run)
             else:
                 result, evidence = run_scenario(job, run, args)
@@ -380,7 +442,7 @@ def main(argv=None):
                 update_workbook(run, scope, ident, passed, evidence)
                 print(f"{'合格' if passed else '失敗'}: {ident}", flush=True)
                 failed |= not passed
-            if result is None and job[0] != "service":
+            if result is None and job not in skipped_jobs and job[0] != "service":
                 # GUI・実転送で環境に変更が残った可能性があるため、後続を実行しない。
                 print("GUI・実転送シナリオが正常終了しなかったため、後続の検査を中止します。", file=sys.stderr)
                 return 1

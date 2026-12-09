@@ -29,6 +29,7 @@
     <ProjectReference Include="..\WpfApp1_cmd\WpfApp1_cmd.csproj"
                       AdditionalProperties="SkipMcAccountNativeReference=true" />
     <Compile Include="..\FlaUiSmoke\GuiFaultTransferClient.cs" Link="GuiFaultTransferClient.cs" />
+    <Compile Include="..\FlaUiSmoke\LineConnectivityProbe.cs" Link="LineConnectivityProbe.cs" />
   </ItemGroup>
 
 </Project>

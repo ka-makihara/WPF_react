@@ -16,8 +16,8 @@ if (-not $AllowLiveTransfer) {
 
 $appDir = Join-Path $PSScriptRoot 'WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0'
 $exe = Join-Path $appDir 'WpfApp1_cmd.exe'
-$device = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.11\Fuji'
-$unselectedDevice = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.12\Fuji'
+$device = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.11'
+$unselectedDevice = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.12'
 $staging = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.10\MCFiles'
 $peripheral = 'System3\Program\Peripheral'
 $infRelative = "$peripheral\UpdateCommon.inf"
@@ -191,6 +191,8 @@ for ($i = 0; $i -lt $lines.Length; $i++) {
 }
 if ($changed.Count -ne $versions.Count) { throw 'Required fixture sections were not found.' }
 [IO.File]::WriteAllLines($fixtureInf, $lines, $encoding)
+New-Item -ItemType Directory -Path (Join-Path $fixture $peripheral) -Force | Out-Null
+Copy-Item -LiteralPath $fixtureInf -Destination (Join-Path $fixture $infRelative)
 foreach ($path in $files) {
     $stream = [IO.File]::Open((Join-Path (Join-Path $fixture 'Fuji') $path), [IO.FileMode]::Append)
     try {
@@ -265,15 +267,25 @@ try {
     }
     $beforeSections = Get-InfSections (Join-Path $snapshot $infRelative)
     $afterSections = Get-InfSections (Join-Path $device $infRelative)
+    $updateSections = Get-InfSections $fixtureInf
     if ($beforeSections.Count -ne $afterSections.Count) { throw 'Device INF section count changed.' }
     foreach ($name in $beforeSections.Keys) {
-        if (-not $afterSections.ContainsKey($name) -or $beforeSections[$name].Count -ne $afterSections[$name].Count) {
+        if (-not $afterSections.ContainsKey($name)) {
             throw "Device INF section mismatch: $name"
         }
-        foreach ($key in $beforeSections[$name].Keys) {
-            $expected = if ($key -eq 'Version' -and $versions.ContainsKey($name)) {
-                $versions[$name]
-            } else { $beforeSections[$name][$key] }
+        $expectedSection = @{}
+        foreach ($key in $beforeSections[$name].Keys) { $expectedSection[$key] = $beforeSections[$name][$key] }
+        if ($versions.ContainsKey($name)) {
+            $expectedSection['Version'] = $versions[$name]
+            foreach ($key in @('Path', 'FuserPath')) {
+                if ($updateSections[$name].ContainsKey($key)) {
+                    $expectedSection[$key] = $updateSections[$name][$key] -replace '^/Fuji/System3/Program/Peripheral/', '/System3/Program/Peripheral/'
+                }
+            }
+        }
+        if ($expectedSection.Count -ne $afterSections[$name].Count) { throw "Device INF section mismatch: $name" }
+        foreach ($key in $expectedSection.Keys) {
+            $expected = $expectedSection[$key]
             if (-not $afterSections[$name].ContainsKey($key) -or $afterSections[$name][$key] -ne $expected) {
                 throw "Device INF value mismatch: $name / $key"
             }
@@ -282,12 +294,34 @@ try {
     $backupInf = @(Get-ChildItem -LiteralPath (Join-Path $run 'backup') -Filter 'UpdateCommon.inf' -File -Recurse)
     if ($backupInf.Count -ne 1) { throw 'Expected one backup INF.' }
     $backupFuji = $backupInf[0].Directory.Parent.Parent.Parent.FullName
-    $backupFiles = @(Get-ChildItem -LiteralPath $backupFuji -File -Recurse)
-    if ($backupFiles.Count -ne 3) { throw 'Backup contains an unexpected number of files.' }
+    $backupFiles = @(Get-ChildItem -LiteralPath $backupFuji -File -Recurse |
+        ForEach-Object { $_.FullName.Substring($backupFuji.Length + 1) })
+    $expectedBackup = @($infRelative) + $files
+    foreach ($name in $versions.Keys) {
+        foreach ($key in @('Path', 'FuserPath')) {
+            if ($beforeSections[$name].ContainsKey($key)) {
+                $originalPath = $beforeSections[$name][$key].Replace('/', '\').TrimStart('\')
+                if ($originalPath -like 'Fuji\System3\Program\Peripheral\*' -and
+                    $originalPath.Substring('Fuji\'.Length) -in $files) {
+                    $expectedBackup += $originalPath
+                }
+            }
+        }
+    }
+    if (@(Compare-Object @($expectedBackup | Select-Object -Unique) $backupFiles).Count) {
+        throw 'Backup contains an unexpected set of files.'
+    }
     foreach ($path in $files) {
         if ((Get-FileHash -LiteralPath (Join-Path $backupFuji $path)).Hash -ne
             (Get-FileHash -LiteralPath (Join-Path $snapshot $path)).Hash) {
             throw "Backup file differs from original device: $path"
+        }
+    }
+    foreach ($path in @($expectedBackup | Where-Object { $_ -like 'Fuji\System3\Program\Peripheral\*' })) {
+        $machinePath = $path.Substring('Fuji\'.Length)
+        if ((Get-FileHash -LiteralPath (Join-Path $backupFuji $path)).Hash -ne
+            (Get-FileHash -LiteralPath (Join-Path $snapshot $machinePath)).Hash) {
+            throw "Legacy backup file differs from original device: $path"
         }
     }
     $metadata = [IO.File]::ReadLines($backupInf[0].FullName, $encoding) | Select-Object -First 1

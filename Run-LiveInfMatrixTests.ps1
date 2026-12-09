@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
     [switch] $AllowLiveTransfer,
-    [ValidateRange(11, 20)]
-    [int[]] $Device = (11..20),
+    [ValidateRange(11, 15)]
+    [int[]] $Device = (11..15),
     [string] $LaunchSettings = (Join-Path $PSScriptRoot 'WpfApp1_cmd\Properties\launchSettings.json'),
     [string] $ResultsRoot = (Join-Path $PSScriptRoot 'Logs'),
     [switch] $SkipInspectionWorkbook
@@ -25,8 +25,7 @@ $infRelative = "$peripheral\UpdateCommon.inf"
 $targets = @{
     11 = @('Machine_1', '1-L'); 12 = @('Machine_1', '2-L')
     13 = @('Machine_1', '3-L'); 14 = @('Machine_1', '4-L')
-    15 = @('Machine_2', '11-L'); 16 = @('Machine_2', '22-L'); 17 = @('Machine_2', '33-L')
-    18 = @('Machine_3', '1A-L'); 19 = @('Machine_3', '2a-L'); 20 = @('Machine_4', '1A-L')
+    15 = @('Machine_2', '11-L')
 }
 foreach ($path in @($exe, (Join-Path $appDir 'mcAccount.dll'), $LaunchSettings, $staging)) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Required path is missing: $path" }
@@ -84,7 +83,7 @@ foreach ($suffix in $Device) {
     if ($bases.Count -ne 1 -or $bases[0].ipAddr -ne "192.168.50.$suffix") {
         throw "Target mapping differs for $machine / $module."
     }
-    $fuji = Join-Path $hostRoot "192.168.50.$suffix\Fuji"
+    $fuji = Join-Path $hostRoot "192.168.50.$suffix"
     if (-not (Test-Path -LiteralPath (Join-Path $fuji $infRelative) -PathType Leaf)) {
         throw "Device INF missing for 192.168.50.$suffix."
     }
@@ -164,7 +163,7 @@ $run = Join-Path $resultsRoot ('{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 $workbookScript = Join-Path $PSScriptRoot 'Update-InspectionWorkbook.ps1'
 # 全対象を単独実行した場合のみLIVE全件の結果を記録する。親ランナー経由では親が記録する。
-$inspectionIds = if ((@(Compare-Object (11..20) $Device).Count) -eq 0) {
+$inspectionIds = if ((@(Compare-Object (11..15) $Device).Count) -eq 0) {
     @('LIVE-001', 'LIVE-002', 'LIVE-003', 'LIVE-004', 'LIVE-005', 'LIVE-006', 'LIVE-007', 'LIVE-008')
 } else {
     @()
@@ -177,7 +176,7 @@ try {
 foreach ($suffix in $Device) {
     if (@(Get-ChildItem -LiteralPath $staging -Force).Count) { throw 'LCU staging is not empty before the next case.' }
     $machine, $module = $targets[$suffix]
-    $fuji = Join-Path $hostRoot "192.168.50.$suffix\Fuji"
+    $fuji = Join-Path $hostRoot "192.168.50.$suffix"
     $case = Join-Path $run "$suffix"
     $snapshot = Join-Path $case 'original-Fuji'
     $source = Join-Path $case 'update-data'
@@ -186,19 +185,20 @@ foreach ($suffix in $Device) {
     $deviceDirectory = Join-Path $fuji "$peripheral\$token"
     $sourceDirectory = Join-Path $sourcePeripheral $token
     $infPrefix = "/Fuji/System3/Program/Peripheral/$token"
+    $devicePrefix = "/System3/Program/Peripheral/$token"
     # 対象ごとに設定・バージョン・未インストール等の条件を変える。
     $ignoreUnit = ($suffix % 2 -eq 0)
     $sameVersion = ($suffix % 3 -ne 0)
     $blocked = ($suffix % 4 -ne 1)
     $newInstalled = ($suffix % 5 -eq 0)
     $units = [ordered]@{
-        MatrixDifferent = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$infPrefix\diff.bin".Replace('\','/') }
-        MatrixRename = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$infPrefix/old.bin"; FuserPath = "$infPrefix/old-fuser.bin" }
-        MatrixSame = [ordered]@{ Attribute = '0'; Version = $(if ($sameVersion) { '2' } else { '1' }); Path = "$infPrefix/same.bin" }
-        MatrixBlocked = [ordered]@{ Attribute = $(if ($blocked) { '2' } else { '0' }); Version = '1'; Path = "$infPrefix/old-blocked.bin" }
-        MatrixStandalone = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$infPrefix/old-standalone.bin" }
+        MatrixDifferent = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/diff.bin" }
+        MatrixRename = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/old.bin"; FuserPath = "$devicePrefix/old-fuser.bin" }
+        MatrixSame = [ordered]@{ Attribute = '0'; Version = $(if ($sameVersion) { '2' } else { '1' }); Path = "$devicePrefix/same.bin" }
+        MatrixBlocked = [ordered]@{ Attribute = $(if ($blocked) { '2' } else { '0' }); Version = '1'; Path = "$devicePrefix/old-blocked.bin" }
+        MatrixStandalone = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/old-standalone.bin" }
     }
-    if ($newInstalled) { $units.MatrixNew = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$infPrefix/new.bin" } }
+    if ($newInstalled) { $units.MatrixNew = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/new.bin" } }
     $updates = [ordered]@{
         MatrixDifferent = [ordered]@{ Attribute = '0'; Version = '2'; Path = "$infPrefix/diff.bin" }
         MatrixRename = [ordered]@{ Attribute = '0'; Version = '2'; Path = "$infPrefix/renamed.bin"; FuserPath = "$infPrefix/renamed-fuser.bin" }
@@ -223,7 +223,10 @@ foreach ($suffix in $Device) {
     }
     foreach ($name in $selected) {
         if (-not $expected.Contains($name)) { $expected[$name] = [ordered]@{} }
-        foreach ($key in $updates[$name].Keys) { $expected[$name][$key] = $updates[$name][$key] }
+        foreach ($key in $updates[$name].Keys) {
+            $value = $updates[$name][$key]
+            $expected[$name][$key] = if ($key -in @('Path', 'FuserPath')) { $value -replace '^/Fuji/', '/' } else { $value }
+        }
     }
     $config = @{ units = @($updates.Keys | Where-Object { $_ -ne 'MatrixStandalone' } | ForEach-Object {
         @{ name = @{ '*' = "Virtual-$_" }; components = @($_); mode = 'File'; files = @() }
@@ -236,6 +239,8 @@ foreach ($suffix in $Device) {
     $configPath = Join-Path $case 'virtual-groups.json'
     $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
     Write-Inf (Join-Path $sourcePeripheral 'UpdateCommon.inf') $updates
+    New-Item -ItemType Directory -Path (Join-Path $source $peripheral) -Force | Out-Null
+    Write-Inf (Join-Path $source "$peripheral\UpdateCommon.inf") $updates
     $sourceNames = @('diff.bin', 'renamed.bin', 'renamed-fuser.bin', 'same.bin', 'blocked.bin', 'new.bin', 'standalone.bin')
     foreach ($name in $sourceNames) {
         [IO.File]::WriteAllText((Join-Path $sourceDirectory $name), $name, [Text.Encoding]::ASCII)

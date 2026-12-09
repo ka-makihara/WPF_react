@@ -2,6 +2,7 @@ import argparse
 from contextlib import redirect_stdout
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -83,6 +84,7 @@ class SelectionTests(unittest.TestCase):
              patch.object(runner.subprocess, "run"), \
              patch.object(runner, "clear_results"), \
              patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": True}), \
              patch.object(runner, "run_scenario", side_effect=lambda job, run, args: (True, run / "scenario.log")) as scenario, \
              patch.object(runner, "update_workbook") as update:
             self.assertEqual(0, runner.main(["--no=GUI-033", "--results-root", temp]))
@@ -97,6 +99,7 @@ class SelectionTests(unittest.TestCase):
              patch.object(runner.subprocess, "run"), \
              patch.object(runner, "clear_results"), \
              patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": True}), \
              patch.object(runner, "run_scenario", side_effect=lambda job, run, args: (None, run / "scenario.log")), \
              patch.object(runner, "update_workbook") as update:
             self.assertEqual(1, runner.main(["--no=GUI-033", "--results-root", temp]))
@@ -109,6 +112,7 @@ class SelectionTests(unittest.TestCase):
              patch.object(runner.subprocess, "run"), \
              patch.object(runner, "clear_results"), \
              patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": True}), \
              patch.object(runner, "run_scenario", side_effect=lambda job, run, args: (None, run / "scenario.log")) as scenario:
             self.assertEqual(1, runner.main(["--no=GUI-030", "--no=GUI-033", "--results-root", temp]))
             self.assertEqual(1, scenario.call_count)
@@ -157,6 +161,7 @@ class SelectionTests(unittest.TestCase):
              patch.object(runner.subprocess, "run"), \
              patch.object(runner, "clear_results"), \
              patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": True}), \
              patch.object(runner, "run_scenario", side_effect=lambda job, run, args: (True, run / "scenario.log")) as scenario, \
              patch.object(runner, "update_workbook"):
             self.assertEqual(0, runner.main(["--no=GUI-023", "--no=GUI-033", "--results-root", temp]))
@@ -200,6 +205,104 @@ class SelectionTests(unittest.TestCase):
                     self.assertTrue(run.is_dir())
                     self.assertEqual(str(run), copy.call_args.args[0][-1])
                     self.assertTrue((run / "BAK-001-evidence.txt").is_file())
+
+    def test_line_option_is_not_supported(self):
+        with patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit):
+                runner.main(["--line=LINE-1", "--list"])
+
+    def test_offline_fixed_scenarios_do_not_run_or_record_a_pass(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(output), \
+             patch.object(runner, "workbook_inspections", return_value=self.inspections), \
+             patch.object(runner.sys, "platform", "win32"), \
+             patch.object(runner.subprocess, "run"), \
+             patch.object(runner, "clear_results"), \
+             patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": False, "LINE-2": True}), \
+             patch.object(runner, "run_scenario") as scenario, \
+             patch.object(runner, "update_workbook") as update:
+            self.assertEqual(1, runner.main(["--no=GUI-033", "--results-root", temp]))
+            scenario.assert_not_called()
+            update.assert_not_called()
+            skipped = next(Path(temp).glob("*")) / "skipped-scenarios.txt"
+            self.assertIn("GUI-033", skipped.read_text(encoding="utf-8"))
+        self.assertIn("未判定: GUI-033", output.getvalue())
+        self.assertIn("ライン未稼働: LINE-1", output.getvalue())
+
+    def test_partial_scenario_is_unjudged_and_independent_tests_continue(self):
+        self.inspections["GUI検査"]["GUI-001"] = ("内容", "期待")
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(runner, "workbook_inspections", return_value=self.inspections), \
+             patch.object(runner.sys, "platform", "win32"), \
+             patch.object(runner.subprocess, "run"), \
+             patch.object(runner, "clear_results"), \
+             patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": False, "LINE-2": True}), \
+             patch.object(runner, "run_scenario", side_effect=lambda job, run, args: (True, run / "scenario.log")) as scenario, \
+             patch.object(runner, "update_workbook") as update:
+            self.assertEqual(1, runner.main(["--no=GUI-033", "--no=GUI-001", "--results-root", temp]))
+            self.assertEqual([("gui", "TreeFailure")],
+                             [call.args[0] for call in scenario.call_args_list])
+            update.assert_not_called()
+
+    def test_offline_other_line_skips_full_tree_but_not_line_one_jobs(self):
+        jobs = {("gui", "Tree"): [], ("gui", "TreeFailure"): [], ("gui", "Modules"): [],
+                ("matrix", "all"): []}
+        self.assertEqual({("gui", "Tree"): "ライン未稼働: LINE-3"},
+                         runner.unavailable_jobs(jobs, {"LINE-1": True, "LINE-3": False}))
+        with self.assertRaisesRegex(ValueError, "LINE-1"):
+            runner.unavailable_jobs(jobs, {"LINE-3": False})
+
+    def test_offline_line_skips_live_transfer_but_runs_unit_tests(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(runner, "workbook_inspections", return_value=self.inspections), \
+             patch.object(runner.sys, "platform", "win32"), \
+             patch.object(runner.subprocess, "run"), \
+             patch.object(runner, "clear_results"), \
+             patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", return_value={"LINE-1": False}), \
+             patch.object(runner, "build_service", return_value=0), \
+             patch.object(runner, "run_service", side_effect=lambda ident, run: (True, run / "test.trx")) as service, \
+             patch.object(runner, "run_scenario") as scenario, \
+             patch.object(runner, "update_workbook") as update:
+            self.assertEqual(1, runner.main(["--no=BAK-001", "--no=LIVE-001",
+                                             "--allow-live-transfer", "--results-root", temp]))
+            service.assert_called_once()
+            scenario.assert_not_called()
+            self.assertEqual(("service", "BAK-001"), update.call_args.args[1:3])
+            self.assertEqual(1, update.call_count)
+
+    def test_failed_probe_does_not_run_scenarios(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(runner, "workbook_inspections", return_value=self.inspections), \
+             patch.object(runner.sys, "platform", "win32"), \
+             patch.object(runner.subprocess, "run"), \
+             patch.object(runner, "clear_results"), \
+             patch.object(runner, "powershell", return_value="pwsh"), \
+             patch.object(runner, "probe_lines", side_effect=RuntimeError("DB error")), \
+             patch.object(runner, "run_scenario") as scenario:
+            self.assertEqual(1, runner.main(["--no=GUI-033", "--results-root", temp]))
+            scenario.assert_not_called()
+
+    def test_probe_validates_status_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            run = Path(temp)
+            def execute(command, log):
+                if "--probe-lines" in command:
+                    command[-1].write_text(json.dumps([
+                        {"name": "LINE-1", "available": True},
+                        {"name": "LINE-3", "available": False}]), encoding="utf-8")
+                return 0
+            with patch.object(runner, "run_command", side_effect=execute):
+                self.assertEqual({"LINE-1": True, "LINE-3": False},
+                                 runner.probe_lines(run, argparse.Namespace(launch_settings=None)))
+            def invalid(command, log):
+                if "--probe-lines" in command:
+                    command[-1].write_text('[{"name":"LINE-1","available":"false"}]', encoding="utf-8")
+                return 0
+            with patch.object(runner, "run_command", side_effect=invalid), self.assertRaises(ValueError):
+                runner.probe_lines(run, argparse.Namespace(launch_settings=None))
 
 
 class WorkbookDescriptionTests(unittest.TestCase):

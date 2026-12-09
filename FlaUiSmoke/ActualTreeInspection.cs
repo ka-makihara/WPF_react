@@ -34,7 +34,7 @@ internal static class ActualTreeInspection
 			throw new IOException("The GUI test log already exists; choose a new path.");
 		string temp = Path.Combine(Path.GetDirectoryName(logPath)!, $"gui-data-failure-{Guid.NewGuid():N}");
 		string folder = Path.Combine(temp, "data");
-		string inf = Path.Combine(folder, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf");
+		string inf = Path.Combine(folder, "System3", "Program", "Peripheral", "UpdateCommon.inf");
 		Directory.CreateDirectory(Path.GetDirectoryName(inf)!);
 		FileStream? lockedFile = null;
 		Process? process = null;
@@ -141,7 +141,7 @@ internal static class ActualTreeInspection
 		bool inspectVirtualProgress = false, bool inspectVirtualPathChange = false, bool inspectVirtualFileMismatch = false,
 		bool inspectVirtualPathMismatch = false, bool inspectBackupFailureSecond = false,
 		bool inspectBackupFolderFailure = false, string? virtualOptionsFolder = null,
-		bool inspectUnsupportedMachine = false, string? virtualInspectionId = null)
+		bool inspectUnsupportedMachine = false, string? virtualInspectionId = null, bool inspectTree = false)
 	{
 		clickDiagnosticsPath = logPath;
 		Dictionary<string, string> options = ReadOptions(launchSettings);
@@ -174,11 +174,18 @@ internal static class ActualTreeInspection
 		string folder = options["--dataFolder"];
 		if (File.Exists(Path.Combine(folder, "Peripheral.bin")))
 			throw new InvalidOperationException("The update folder contains Peripheral.bin; automatic extraction is not allowed in this test.");
-		string inf = Path.Combine(folder, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf");
-		if (!File.Exists(inf))
-			throw new FileNotFoundException("The update data INF does not exist.", inf);
+		string[] infCandidates =
+		[
+			Path.Combine(folder, "UpdateCommon.inf"),
+			Path.Combine(folder, "System3", "Program", "Peripheral", "UpdateCommon.inf"),
+			Path.Combine(folder, "Fuji", "System3", "Program", "Peripheral", "UpdateCommon.inf")
+		];
+		string inf = infCandidates.FirstOrDefault(File.Exists)
+			?? throw new FileNotFoundException("The update data INF does not exist.", infCandidates[1]);
 
-		Line[] expected = inspectLineFailure ? [] : LoadExpected(options);
+		int totalLineCount = 0;
+		Line[] expected = inspectLineFailure ? [] : LoadExpected(options, out totalLineCount,
+			targetLine: inspectTree ? null : "LINE-1");
 		if (!inspectLineFailure && expected.Length == 0)
 			throw new InvalidOperationException("The database returned no eligible lines; no tree comparison is possible.");
 		if (inspectTransfer)
@@ -282,7 +289,7 @@ internal static class ActualTreeInspection
 				completed = true;
 				return 0;
 			}
-			var tree = WaitForTree(window, process, expected.Length, logPath);
+			var tree = WaitForTree(window, process, totalLineCount, logPath);
 			if (expected.Any(line => line.Machines == null))
 				throw new InvalidOperationException("Line names match the database, but LCU data was unavailable; machine and module names were not fully verified.");
 			if (!inspectVersions && !inspectVersionFailure && !inspectUnits && !inspectParents && !inspectConfirmation && !inspectBackupFailure && !inspectBackupCancel && !inspectFolder && !inspectRefreshFailure && !inspectTransfer && optionSnapshots == null)
@@ -813,7 +820,17 @@ internal static class ActualTreeInspection
 		return options;
 	}
 
-	private static Line[] LoadExpected(Dictionary<string, string> options)
+	internal static int ProbeLines(string launchSettings, string outputPath)
+	{
+		Line[] lines = LoadExpected(ReadOptions(launchSettings), out _);
+		if (lines.Length == 0)
+			throw new InvalidOperationException("The database returned no eligible lines.");
+		using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write);
+		JsonSerializer.Serialize(output, lines.Select(line => new { name = line.Name, available = line.Machines != null }));
+		return 0;
+	}
+
+	private static Line[] LoadExpected(Dictionary<string, string> options, out int totalLineCount, string? targetLine = null)
 	{
 		var builder = new OracleConnectionStringBuilder
 		{
@@ -845,25 +862,22 @@ internal static class ActualTreeInspection
 			throw new InvalidOperationException($"Nexim database query failed (ORA-{error.Number:D5}).");
 		}
 
+		totalLineCount = targets.Count;
+		if (targetLine != null)
+		{
+			if (targets.Count(target => target.Line == targetLine) != 1)
+				throw new InvalidOperationException($"The target line is missing or not unique in the database: {targetLine}");
+			targets = targets.Where(target => target.Line == targetLine).ToList();
+		}
+
 		using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
 		var lines = new List<Line>();
 		foreach (Target target in targets)
 		{
 			Console.WriteLine($"Reading LCU information for line: {target.Line}");
-			string xml;
-			try
+			string? xml = LineConnectivityProbe.Read(client, target.Host, target.Line);
+			if (xml == null)
 			{
-				xml = client.GetStringAsync($"http://{target.Host}/LCUWeb/api/lines").GetAwaiter().GetResult();
-			}
-			catch (HttpRequestException error)
-			{
-				Console.Error.WriteLine($"LCU information could not be retrieved for line {target.Line}: {error.Message}");
-				lines.Add(new(target.Line, null, target.Host));
-				continue;
-			}
-			catch (TaskCanceledException)
-			{
-				Console.Error.WriteLine($"LCU information timed out for line {target.Line}.");
 				lines.Add(new(target.Line, null, target.Host));
 				continue;
 			}

@@ -23,8 +23,10 @@ internal static class Program
 		{
 			if (args.Length == 0)
 				return RunTest();
+			if (args.Length == 3 && args[0] == "--probe-lines")
+				return ActualTreeInspection.ProbeLines(args[1], args[2]);
 			if (args.Length == 4 && args[0] == "--actual-tree")
-				return ActualTreeInspection.Run(args[1], args[2], args[3]);
+				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectTree: true);
 			if (args.Length == 4 && args[0] == "--actual-treefailure")
 				return ActualTreeInspection.Run(args[1], args[2], args[3], inspectLineFailure: true);
 			if (args.Length == 4 && args[0] == "--actual-machinesupport")

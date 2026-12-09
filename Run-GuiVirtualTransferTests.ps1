@@ -15,8 +15,8 @@ if (-not $AllowLiveTransfer) {
 }
 $appDir = Join-Path $PSScriptRoot 'WpfApp1_cmd\bin\x64\Debug\net9.0-windows8.0'
 $hostRoot = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp'
-$device = Join-Path $hostRoot '192.168.50.11\Fuji'
-$otherDevice = Join-Path $hostRoot '192.168.50.12\Fuji'
+$device = Join-Path $hostRoot '192.168.50.11'
+$otherDevice = Join-Path $hostRoot '192.168.50.12'
 $staging = Join-Path $hostRoot '192.168.50.10\MCFiles'
 $peripheral = 'System3\Program\Peripheral'
 $infRelative = "$peripheral\UpdateCommon.inf"
@@ -176,6 +176,7 @@ $source = Join-Path $run 'update-data'
 $sourcePeripheral = Join-Path $source "Fuji\$peripheral"
 $sourceDirectory = Join-Path $sourcePeripheral $token
 $prefix = "/Fuji/System3/Program/Peripheral/$token"
+$devicePrefix = "/System3/Program/Peripheral/$token"
 $progressScenario = $Scenario -eq 'Progress'
 $pathChangeScenario = $Scenario -eq 'PathChange'
 $pathMismatchScenario = $Scenario -eq 'PathMismatch'
@@ -184,9 +185,9 @@ $initialDeviceNames = if ($pathChangeScenario) { @('a-old.bin', 'a-fuser-old.bin
 $fixtureNames = if ($pathChangeScenario) { @($names) + @('a-old.bin', 'a-fuser-old.bin', 'b-old.bin') } else { @($names) }
 $backupNames = if ($pathChangeScenario) { @() } elseif ($progressScenario) { @('a.bin', 'b.bin', 'c.bin') } elseif ($pathMismatchScenario) { @('a.bin', 'a-fuser.bin') } else { @('a.bin', 'a-fuser.bin', 'b.bin') }
 $installed = [ordered]@{
-    MatrixA = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/$(if ($pathChangeScenario) { 'a-old.bin' } else { 'a.bin' })"; FuserPath = "$prefix/$(if ($pathChangeScenario) { 'a-fuser-old.bin' } else { 'a-fuser.bin' })" }
-    MatrixB = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/$(if ($pathChangeScenario) { 'b-old.bin' } else { 'b.bin' })" }
-    MatrixUntouched = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/untouched.bin" }
+    MatrixA = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/$(if ($pathChangeScenario) { 'a-old.bin' } else { 'a.bin' })"; FuserPath = "$devicePrefix/$(if ($pathChangeScenario) { 'a-fuser-old.bin' } else { 'a-fuser.bin' })" }
+    MatrixB = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/$(if ($pathChangeScenario) { 'b-old.bin' } else { 'b.bin' })" }
+    MatrixUntouched = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/untouched.bin" }
 }
 $updates = [ordered]@{
     MatrixA = [ordered]@{ Attribute = '0'; Version = '2'; Path = "$prefix/a.bin"; FuserPath = "$prefix/a-fuser.bin" }
@@ -197,10 +198,10 @@ if ($progressScenario) {
     $installed.Remove('MatrixA')
     $updates.Remove('MatrixA')
     $installed = [ordered]@{
-        MatrixUntouched = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/untouched.bin" }
-        MatrixA = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/a.bin" }
-        MatrixB = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/b.bin" }
-        MatrixC = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$prefix/c.bin" }
+        MatrixUntouched = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/untouched.bin" }
+        MatrixA = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/a.bin" }
+        MatrixB = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/b.bin" }
+        MatrixC = [ordered]@{ Attribute = '0'; Version = '1'; Path = "$devicePrefix/c.bin" }
     }
     $updates = [ordered]@{
         MatrixUntouched = [ordered]@{ Attribute = '0'; Version = '2'; Path = "$prefix/untouched.bin" }
@@ -209,10 +210,14 @@ if ($progressScenario) {
         MatrixC = [ordered]@{ Attribute = '0'; Version = '2'; Path = "$prefix/c.bin" }
     }
 }
-$expectedAfter = [ordered]@{
-    MatrixA = $updates.MatrixA; MatrixB = $updates.MatrixB; MatrixUntouched = $installed.MatrixUntouched
+$expectedAfter = [ordered]@{ MatrixUntouched = $installed.MatrixUntouched }
+foreach ($name in @('MatrixA', 'MatrixB') + $(if ($progressScenario) { @('MatrixC') })) {
+    $expectedAfter[$name] = [ordered]@{}
+    foreach ($key in $updates[$name].Keys) {
+        $value = $updates[$name][$key]
+        $expectedAfter[$name][$key] = if ($key -in @('Path', 'FuserPath')) { $value -replace '^/Fuji/', '/' } else { $value }
+    }
 }
-if ($progressScenario) { $expectedAfter.MatrixC = $updates.MatrixC }
 if ($pathMismatchScenario) { $expectedAfter.MatrixB = $installed.MatrixB }
 $configUnits = @(
     @{ name = @{ '*' = 'Virtual-A' }; components = @('MatrixA'); mode = 'File'; files = @() },
@@ -231,6 +236,8 @@ $config = @{ units = $configUnits }
 New-Item -ItemType Directory -Path $sourceDirectory -Force | Out-Null
 $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $source 'groups.json') -Encoding utf8
 Write-Sections (Join-Path $sourcePeripheral 'UpdateCommon.inf') $updates
+New-Item -ItemType Directory -Path (Join-Path $source $peripheral) -Force | Out-Null
+Write-Sections (Join-Path $source "$peripheral\UpdateCommon.inf") $updates
 Write-Sections (Join-Path $run 'initial-virtual.inf') $installed
 foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $sourceDirectory $name), $name, [Text.Encoding]::ASCII) }
 

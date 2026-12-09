@@ -127,12 +127,12 @@ if ($verifyDevice) {
     } elseif ($Scenario -in @('BackupFailureSecond', 'BackupFolderFailure')) { @('192.168.50.11', '192.168.50.12', '192.168.50.13') } else { @('192.168.50.11') }
     $ftpRoot = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp'
     $staging = 'C:\Users\ka.makihara\develop\peripheralTool\docker\LCU_1\ftp\192.168.50.10\MCFiles'
-    foreach ($path in @($staging) + @($addresses | ForEach-Object { Join-Path $ftpRoot "$_\Fuji" })) {
+    foreach ($path in @($staging) + @($addresses | ForEach-Object { Join-Path $ftpRoot $_ })) {
         if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Required directory is missing: $path" }
     }
     if (@(Get-ChildItem -LiteralPath $staging -Force).Count) { throw 'LCU staging is not empty.' }
     foreach ($address in $addresses) {
-        if (@(Get-ChildItem -LiteralPath (Join-Path $ftpRoot "$address\Fuji") -Recurse -Force -Attributes ReparsePoint).Count) {
+        if (@(Get-ChildItem -LiteralPath (Join-Path $ftpRoot $address) -Recurse -Force -Attributes ReparsePoint).Count) {
             throw "Target device $address contains a reparse point."
         }
     }
@@ -196,7 +196,7 @@ if ($verifyDevice) {
     $beforeByAddress = @{}
     $snapshotByAddress = @{}
     foreach ($address in $addresses) {
-        $device = Join-Path $ftpRoot "$address\Fuji"
+        $device = Join-Path $ftpRoot $address
         $beforeByAddress[$address] = @(Get-DeviceManifest $device)
         $snapshot = Join-Path $runDirectory "original-$address-Fuji"
         Copy-Item -LiteralPath $device -Destination $snapshot -Recurse
@@ -254,27 +254,26 @@ $inspectionPassed = $true
     try {
         if ($verifyDevice) {
             foreach ($address in $addresses) {
-                $device = Join-Path $ftpRoot "$address\Fuji"
+                $device = Join-Path $ftpRoot $address
                 if (@(Compare-Object $beforeByAddress[$address] (Get-DeviceManifest $device) -Property Path, Hash).Count) {
                     throw "Device $address files changed. They were not restored automatically. Original snapshot: $($snapshotByAddress[$address])"
                 }
             }
             if ($Scenario -in @('BackupFailure', 'BackupFailureSecond', 'BackupFolderFailure', 'BackupCancel', 'VersionFailure', 'VersionFallback')) {
                 $knownDirectories = @(
-                'Fuji\System3\Program\Peripheral\Palette\CHPalette',
-                'Fuji\System3\Program\Peripheral\Palette',
-                'Fuji\System3\Program\Peripheral',
-                'Fuji\System3\Program',
-                'Fuji\System3',
-                'Fuji'
+                'System3\Program\Peripheral\Palette\CHPalette',
+                'System3\Program\Peripheral\Palette',
+                'System3\Program\Peripheral',
+                'System3\Program',
+                'System3'
             )
                 if ($Scenario -eq 'BackupCancel') {
                     $roots = @(Get-ChildItem -LiteralPath $staging -Directory -Force |
                     Where-Object { $_.Name -match '^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$' })
                     if ($roots.Count -ne 1) { throw 'Expected one cancelled-backup staging directory; content retained.' }
                     $relativeFiles = @(
-                    'Fuji\System3\Program\Peripheral\UpdateCommon.inf',
-                    'Fuji\System3\Program\Peripheral\Palette\CHPalette\PALETTE.rom'
+                    'System3\Program\Peripheral\UpdateCommon.inf',
+                    'System3\Program\Peripheral\Palette\CHPalette\PALETTE.rom'
                 )
                     $actualFiles = @(Get-ChildItem -LiteralPath $staging -File -Force -Recurse)
                     $expectedFiles = @($relativeFiles | ForEach-Object { Join-Path $roots[0].FullName $_ })
@@ -283,13 +282,13 @@ $inspectionPassed = $true
                     }
                     foreach ($relative in $relativeFiles) {
                         $actualFile = Join-Path $roots[0].FullName $relative
-                        $originalFile = Join-Path $snapshot $relative.Substring('Fuji\'.Length)
+                        $originalFile = Join-Path $snapshot $relative
                         if ((Get-FileHash -LiteralPath $actualFile).Hash -ne (Get-FileHash -LiteralPath $originalFile).Hash) {
                             throw "Cancelled-backup content differs; retained: $actualFile"
                         }
                     }
                     $knownDirectories += $roots[0].Name
-                    $knownDirectories += @($knownDirectories | Where-Object { $_ -like 'Fuji*' } |
+                    $knownDirectories += @($knownDirectories | Where-Object { $_ -like 'System3*' } |
                     ForEach-Object { Join-Path $roots[0].Name $_ })
                 }
                 $remaining = @(Get-ChildItem -LiteralPath $staging -Force -Recurse)

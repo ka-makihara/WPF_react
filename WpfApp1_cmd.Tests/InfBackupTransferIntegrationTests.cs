@@ -217,6 +217,9 @@ public sealed class InfBackupTransferIntegrationTests
 			Assert.Equal(a, restoredFile.Path);
 			Assert.Equal(fuser, restoredFile.FusePath);
 			Assert.Equal(new[] { a, fuser }.Select(MachinePath.ToMachinePath).Select(Normalize).Order(), gateway.TransferredFiles.Order());
+			PostMcFileTransferRequest request = Assert.Single(gateway.TransferRequests);
+			Assert.Equal("Machine", request.MachineName);
+			Assert.Equal(1, request.ModulePosition);
 			Assert.Equal(["backup-folders", "backup-download", "stage", "send", "inspect", "deploy", "inspect-inf", "clear"], gateway.Events);
 			var actual = new UpdateCommonService().Read(Local(device, machineInf), Define.TXT_ENCODING).Parser;
 			Assert.NotNull(actual);
@@ -252,6 +255,7 @@ public sealed class InfBackupTransferIntegrationTests
 		public List<string> Events { get; } = [];
 		public List<string> BackupFiles { get; } = [];
 		public List<string> TransferredFiles { get; } = [];
+		public List<PostMcFileTransferRequest> TransferRequests { get; } = [];
 		public bool FailFolders { get; init; }
 		public bool FailDownload { get; init; }
 
@@ -278,6 +282,7 @@ public sealed class InfBackupTransferIntegrationTests
 		public Task<string> SendAsync(PostMcFileTransferRequest request, CancellationToken token)
 		{
 			Events.Add("send");
+			TransferRequests.Add(request);
 			for (int index = 0; index < request.MachineFiles.Count; index++)
 			{
 				string file = request.MachineFiles[index];

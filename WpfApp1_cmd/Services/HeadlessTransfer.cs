@@ -145,7 +145,7 @@ internal static class HeadlessTransfer
                 },
                 async (group, machineFiles, lcuFiles, ct) =>
                 {
-                    var result = await sender.SendAsync(new(module.IpAddress, module.Position, credentials.User,
+                    var result = await sender.SendAsync(new(module.Machine, module.Position, credentials.User,
                         credentials.Password, machineFiles, lcuFiles), transferGateway, ct);
                     if (!result.IsSuccess)
                         log($"{TransferProgress()} {label} / {group.GroupName}: {result.Outcome}");
